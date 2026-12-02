@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"estacion/pos/internal/almacen"
+	"estacion/pos/internal/eventos"
 	"estacion/pos/internal/fcc"
 	"estacion/pos/internal/fdc"
 	"estacion/pos/internal/venta"
@@ -45,6 +46,7 @@ type Servicio struct {
 	mu    sync.RWMutex
 	fcc   fcc.Conector
 	recMu sync.Mutex
+	bus   *eventos.Bus
 }
 
 func Nuevo(cfg Config, alm *almacen.Almacen, log *slog.Logger) *Servicio {
@@ -54,8 +56,26 @@ func Nuevo(cfg Config, alm *almacen.Almacen, log *slog.Logger) *Servicio {
 	if cfg.IntervaloReconciliacion == 0 {
 		cfg.IntervaloReconciliacion = time.Minute
 	}
-	return &Servicio{cfg: cfg, alm: alm, log: log}
+	s := &Servicio{cfg: cfg, alm: alm, log: log, bus: eventos.Nuevo(1000)}
+	alm.Observar(func(v *almacen.Venta) {
+		s.bus.Publicar("venta.estado", v.Operador, VentaEvento{v.ID, v.Cara, string(v.Estado), v.FormaPago, v.Monto, v.Volumen, v.Precio})
+	})
+	return s
 }
+
+// VentaEvento es el cuerpo de `venta.estado`.
+type VentaEvento struct {
+	ID        string  `json:"id"`
+	Cara      int     `json:"cara"`
+	Estado    string  `json:"estado"`
+	FormaPago string  `json:"forma_pago"`
+	Monto     float64 `json:"monto"`
+	Volumen   float64 `json:"volumen"`
+	Precio    float64 `json:"precio"`
+}
+
+// Eventos es el bus de eventos para terminales y panel.
+func (s *Servicio) Eventos() *eventos.Bus { return s.bus }
 
 // Arrancar mantiene la conexión con el Fusion (con espera creciente) y procesa sus eventos.
 func (s *Servicio) Arrancar(ctx context.Context) {
@@ -79,11 +99,13 @@ func (s *Servicio) Arrancar(ctx context.Context) {
 		s.mu.Lock()
 		s.fcc = c
 		s.mu.Unlock()
+		s.bus.Publicar("conexion.estado", "", map[string]bool{"fusion_conectado": true})
 		s.reconciliar(c)
 		s.procesar(ctx, c)
 		s.mu.Lock()
 		s.fcc = nil
 		s.mu.Unlock()
+		s.bus.Publicar("conexion.estado", "", map[string]bool{"fusion_conectado": false})
 		c.Cerrar()
 		s.log.Warn("conexión con el Fusion perdida")
 	}
@@ -214,6 +236,7 @@ func (s *Servicio) evento(c fcc.Conector, ev fcc.Evento) {
 	switch {
 	case ev.Estado != nil:
 		e := ev.Estado
+		s.bus.Publicar("cara.estado", "", map[string]any{"cara": e.Dispositivo, "estado": e.Estado})
 		v, err := s.alm.ActivaDeCara(e.Dispositivo)
 		if err != nil {
 			return
