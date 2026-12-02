@@ -1,0 +1,407 @@
+// Package fdc implementa el cliente IFSF FDC hacia el Fusion, con las particularidades
+// observadas en el laboratorio (LogOn con InterfaceVersion, latido POS_Ready cada 10 s).
+package fdc
+
+import (
+	"encoding/binary"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"regexp"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+var (
+	ErrSinConexion = errors.New("fdc: sin conexión")
+	ErrTimeout     = errors.New("fdc: tiempo de espera agotado")
+)
+
+// ErrFCC es un error de negocio devuelto por el Fusion (ErrorCode distinto de ERRCD_OK).
+type ErrFCC struct{ Codigo string }
+
+func (e *ErrFCC) Error() string { return "fcc: " + e.Codigo }
+
+// Respuesta de una petición.
+type Respuesta struct {
+	Resultado string // OverallResult
+	Codigos   []string
+	XML       string
+}
+
+// Evento no solicitado del Fusion.
+type Evento struct {
+	Tipo string // FPStateChange | FuelSaleTrx | FDC_Ready | ...
+	XML  string
+}
+
+// VentaFCC es una transacción de combustible informada por el Fusion.
+type VentaFCC struct {
+	Dispositivo  int
+	Manguera     int
+	Seq          int
+	Estado       string
+	Token        string
+	Monto        float64
+	Volumen      float64
+	Precio       float64
+	Producto     int
+	BloqueadaPor string
+}
+
+// EstadoSurtidor de un FPStateChange.
+type EstadoSurtidor struct {
+	Dispositivo  int
+	Estado       string
+	BloqueadoPor string
+}
+
+type Cliente struct {
+	app, ws string
+	conn    net.Conn
+	wmu     sync.Mutex
+	pmu     sync.Mutex
+	pend    map[string]chan *Respuesta
+	n       atomic.Uint64
+	Eventos chan Evento
+	cerrado chan struct{}
+	once    sync.Once
+	Latido  time.Duration
+}
+
+// Conectar abre la conexión, hace LogOn y arranca el latido.
+func Conectar(addr, app, ws string) (*Cliente, error) {
+	c, err := net.DialTimeout("tcp", addr, 5*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	cl := &Cliente{app: app, ws: ws, conn: c, pend: map[string]chan *Respuesta{}, Eventos: make(chan Evento, 256), cerrado: make(chan struct{}), Latido: 10 * time.Second}
+	go cl.leer()
+	r, err := cl.Peticion("LogOn", "<InterfaceVersion>1.0</InterfaceVersion>", 5*time.Second)
+	if err != nil {
+		cl.Cerrar()
+		return nil, err
+	}
+	if r.Resultado != "Success" {
+		cl.Cerrar()
+		return nil, fmt.Errorf("fdc: LogOn rechazado: %s", r.Resultado)
+	}
+	go cl.latido()
+	return cl, nil
+}
+
+func (c *Cliente) Cerrar() {
+	c.once.Do(func() {
+		close(c.cerrado)
+		c.conn.Close()
+	})
+}
+
+// Cerrado se cierra cuando la conexión se pierde.
+func (c *Cliente) Cerrado() <-chan struct{} { return c.cerrado }
+
+func (c *Cliente) enviar(x string) error {
+	p := []byte(x)
+	h := make([]byte, 6)
+	binary.BigEndian.PutUint32(h[0:4], uint32(len(p)))
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	c.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	_, err := c.conn.Write(append(h, p...))
+	return err
+}
+
+func (c *Cliente) latido() {
+	t := time.NewTicker(c.Latido)
+	defer t.Stop()
+	for {
+		select {
+		case <-c.cerrado:
+			return
+		case <-t.C:
+			id := c.n.Add(1)
+			x := fmt.Sprintf(`<?xml version="1.0" encoding="utf-8" ?><FDCMessage MessageType="POS_Ready" ApplicationSender="%s" WorkstationID="%s" MessageID="%d"><POSdata><POSTimeStamp>%s</POSTimeStamp></POSdata></FDCMessage>`, c.app, c.ws, id, time.Now().Format("2006-01-02T15:04:05"))
+			if err := c.enviar(x); err != nil {
+				c.Cerrar()
+				return
+			}
+		}
+	}
+}
+
+var reAttr = regexp.MustCompile(`(\w+)="([^"]*)"`)
+var reErr = regexp.MustCompile(`<ErrorCode>([A-Z_0-9]+)</ErrorCode>`)
+
+func (c *Cliente) leer() {
+	defer c.Cerrar()
+	for {
+		h := make([]byte, 6)
+		if _, err := io.ReadFull(c.conn, h); err != nil {
+			return
+		}
+		n := binary.BigEndian.Uint32(h[0:4])
+		if n > 4<<20 {
+			return
+		}
+		if binary.BigEndian.Uint16(h[4:6]) == 1 { // hash MD5 de 16 bytes (no usado en el laboratorio)
+			io.ReadFull(c.conn, make([]byte, 16))
+		}
+		b := make([]byte, n)
+		if _, err := io.ReadFull(c.conn, b); err != nil {
+			return
+		}
+		s := string(b)
+		i := strings.Index(s, "<ServiceResponse")
+		j := strings.Index(s, "<FDCMessage")
+		switch {
+		case i >= 0 && (j < 0 || i < j):
+			attrs := map[string]string{}
+			fin := strings.Index(s[i:], ">")
+			for _, m := range reAttr.FindAllStringSubmatch(s[i:i+fin], -1) {
+				attrs[m[1]] = m[2]
+			}
+			r := &Respuesta{Resultado: attrs["OverallResult"], XML: s}
+			for _, m := range reErr.FindAllStringSubmatch(s, -1) {
+				r.Codigos = append(r.Codigos, m[1])
+			}
+			c.pmu.Lock()
+			ch := c.pend[attrs["RequestID"]]
+			delete(c.pend, attrs["RequestID"])
+			c.pmu.Unlock()
+			if ch != nil {
+				ch <- r
+			}
+		case j >= 0:
+			attrs := map[string]string{}
+			fin := strings.Index(s[j:], ">")
+			for _, m := range reAttr.FindAllStringSubmatch(s[j:j+fin], -1) {
+				attrs[m[1]] = m[2]
+			}
+			select {
+			case c.Eventos <- Evento{Tipo: attrs["MessageType"], XML: s}:
+			default: // buffer lleno: se descarta; la reconciliación recupera el estado
+			}
+		}
+	}
+}
+
+// Peticion envía un ServiceRequest y espera su respuesta.
+func (c *Cliente) Peticion(tipo, cuerpo string, espera time.Duration) (*Respuesta, error) {
+	id := fmt.Sprintf("%08d", c.n.Add(1))
+	ch := make(chan *Respuesta, 1)
+	c.pmu.Lock()
+	c.pend[id] = ch
+	c.pmu.Unlock()
+	x := fmt.Sprintf(`<?xml version="1.0" encoding="utf-8" ?><ServiceRequest RequestType="%s" ApplicationSender="%s" WorkstationID="%s" RequestID="%s" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="FDC_%s_Request.xsd"><POSdata><POSTimeStamp>%s</POSTimeStamp>%s</POSdata></ServiceRequest>`, tipo, c.app, c.ws, id, tipo, time.Now().Format("2006-01-02T15:04:05"), cuerpo)
+	if err := c.enviar(x); err != nil {
+		c.pmu.Lock()
+		delete(c.pend, id)
+		c.pmu.Unlock()
+		return nil, ErrSinConexion
+	}
+	select {
+	case r := <-ch:
+		return r, nil
+	case <-time.After(espera):
+		c.pmu.Lock()
+		delete(c.pend, id)
+		c.pmu.Unlock()
+		return nil, ErrTimeout
+	case <-c.cerrado:
+		return nil, ErrSinConexion
+	}
+}
+
+func (c *Cliente) orden(tipo, cuerpo string) error {
+	r, err := c.Peticion(tipo, cuerpo, 5*time.Second)
+	if err != nil {
+		return err
+	}
+	if r.Resultado != "Success" {
+		return &ErrFCC{r.Resultado}
+	}
+	for _, k := range r.Codigos {
+		if k != "ERRCD_OK" {
+			return &ErrFCC{k}
+		}
+	}
+	return nil
+}
+
+// Abrir pone en servicio un surtidor.
+func (c *Cliente) Abrir(dev int) error {
+	return c.orden("OpenDevice", fmt.Sprintf(`<DeviceClass Type="FP" DeviceID="%d"/>`, dev))
+}
+
+// Autorizar libera un surtidor para una venta con el token indicado.
+func (c *Cliente) Autorizar(dev int, monto float64, token string, bloquear bool, productos []int) error {
+	var pr strings.Builder
+	if len(productos) > 0 {
+		pr.WriteString("<ReleasedProducts>")
+		for _, p := range productos {
+			fmt.Fprintf(&pr, `<Product ProductNo="%d"/>`, p)
+		}
+		pr.WriteString("</ReleasedProducts>")
+	}
+	return c.orden("AuthoriseFuelPoint", fmt.Sprintf(`<DeviceClass Type="FP" DeviceID="%d"><MaxTrxAmount>%.2f</MaxTrxAmount><FuelMode ModeNo="1"/>%s<ReleaseToken>%s</ReleaseToken><LockFuelSaleTrx>%t</LockFuelSaleTrx></DeviceClass>`, dev, monto, pr.String(), token, bloquear))
+}
+
+func (c *Cliente) Bloquear(dev, seq int) error {
+	return c.orden("LockFuelSaleTrx", fmt.Sprintf(`<DeviceClass Type="FP" DeviceID="%d" TransactionSeqNo="%d"/>`, dev, seq))
+}
+
+func (c *Cliente) Limpiar(dev, seq int) error {
+	return c.orden("ClearFuelSaleTrx", fmt.Sprintf(`<DeviceClass Type="FP" DeviceID="%d" TransactionSeqNo="%d"/>`, dev, seq))
+}
+
+// Totalizador por manguera.
+type Totalizador struct {
+	Dispositivo, Manguera int
+	Monto, Volumen        float64
+}
+
+type xmlTotales struct {
+	Dev []struct {
+		DeviceID string  `xml:"DeviceID,attr"`
+		NozzleNo string  `xml:"NozzleNo,attr"`
+		Amount   float64 `xml:"Amount"`
+		Volume   float64 `xml:"Volume"`
+	} `xml:"FDCdata>DeviceClass"`
+}
+
+// Totales lee los totalizadores de todas las mangueras.
+func (c *Cliente) Totales() ([]Totalizador, error) {
+	r, err := c.Peticion("GetTotals", `<DeviceClass Type="FP" DeviceID="*" NozzleNo="*"/>`, 5*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	if r.Resultado != "Success" {
+		return nil, &ErrFCC{r.Resultado}
+	}
+	var t xmlTotales
+	if err := xml.Unmarshal([]byte(strings.TrimPrefix(r.XML, `<?xml version="1.0" encoding="UTF-8" ?>`)), &t); err != nil {
+		return nil, err
+	}
+	var out []Totalizador
+	for _, d := range t.Dev {
+		out = append(out, Totalizador{atoiS(d.DeviceID), atoiS(d.NozzleNo), d.Amount, d.Volume})
+	}
+	return out, nil
+}
+
+func atoiS(s string) int {
+	n := 0
+	fmt.Sscanf(s, "%d", &n)
+	return n
+}
+
+type xmlTrx struct {
+	D struct {
+		DeviceID string  `xml:"DeviceID,attr"`
+		NozzleNo string  `xml:"NozzleNo,attr"`
+		Seq      string  `xml:"TransactionSeqNo,attr"`
+		State    string  `xml:"State"`
+		Token    string  `xml:"ReleaseToken"`
+		Amount   float64 `xml:"Amount"`
+		Volume   float64 `xml:"Volume"`
+		Price    float64 `xml:"UnitPrice"`
+		Product  string  `xml:"ProductNo1"`
+		Lock     string  `xml:"LockingApplicationSender"`
+	} `xml:"FDCdata>DeviceClass"`
+}
+
+// ParsearVenta interpreta un evento FuelSaleTrx.
+func ParsearVenta(ev Evento) (VentaFCC, error) {
+	var t xmlTrx
+	if err := xml.Unmarshal([]byte(strings.TrimPrefix(ev.XML, `<?xml version="1.0" encoding="UTF-8" ?>`)), &t); err != nil {
+		return VentaFCC{}, err
+	}
+	d := t.D
+	return VentaFCC{atoiS(d.DeviceID), atoiS(d.NozzleNo), atoiS(d.Seq), d.State, d.Token, d.Amount, d.Volume, d.Price, atoiS(d.Product), d.Lock}, nil
+}
+
+type xmlFP struct {
+	D struct {
+		DeviceID string `xml:"DeviceID,attr"`
+		State    string `xml:"DeviceState"`
+		Lock     string `xml:"LockingApplicationSender"`
+	} `xml:"FDCdata>DeviceClass"`
+}
+
+// ParsearEstado interpreta un evento FPStateChange.
+func ParsearEstado(ev Evento) (EstadoSurtidor, error) {
+	var t xmlFP
+	if err := xml.Unmarshal([]byte(strings.TrimPrefix(ev.XML, `<?xml version="1.0" encoding="UTF-8" ?>`)), &t); err != nil {
+		return EstadoSurtidor{}, err
+	}
+	return EstadoSurtidor{atoiS(t.D.DeviceID), t.D.State, t.D.Lock}, nil
+}
+
+type xmlDetalles struct {
+	D []struct {
+		DeviceID string  `xml:"DeviceID,attr"`
+		NozzleNo string  `xml:"NozzleNo,attr"`
+		Seq      string  `xml:"TransactionSeqNo,attr"`
+		State    string  `xml:"State"`
+		Token    string  `xml:"ReleaseToken"`
+		Amount   float64 `xml:"Amount"`
+		Volume   float64 `xml:"Volume"`
+		Price    float64 `xml:"UnitPrice"`
+		Product  string  `xml:"ProductNo1"`
+		Lock     string  `xml:"LockingApplicationSender"`
+	} `xml:"FDCdata>DeviceClass"`
+}
+
+// Detalles devuelve todas las transacciones pagables o bloqueadas del Fusion (con su ReleaseToken).
+func (c *Cliente) Detalles() ([]VentaFCC, error) {
+	r, err := c.Peticion("GetFuelSaleTrxDetails", `<DeviceClass Type="FP" DeviceID="*" TransactionSeqNo="*"/>`, 5*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	if r.Resultado != "Success" {
+		return nil, &ErrFCC{r.Resultado}
+	}
+	var t xmlDetalles
+	if err := xml.Unmarshal([]byte(r.XML), &t); err != nil {
+		return nil, err
+	}
+	var out []VentaFCC
+	for _, d := range t.D {
+		if atoiS(d.Seq) == 0 { // ERRCD_NOTRANS
+			continue
+		}
+		out = append(out, VentaFCC{atoiS(d.DeviceID), atoiS(d.NozzleNo), atoiS(d.Seq), d.State, d.Token, d.Amount, d.Volume, d.Price, atoiS(d.Product), d.Lock})
+	}
+	return out, nil
+}
+
+type xmlEstados struct {
+	D []struct {
+		DeviceID string `xml:"DeviceID,attr"`
+		State    string `xml:"DeviceState"`
+	} `xml:"FDCdata>DeviceClass"`
+}
+
+// Estados devuelve el estado de cada surtidor.
+func (c *Cliente) Estados() (map[int]string, error) {
+	r, err := c.Peticion("GetFPState", `<DeviceClass Type="FP" DeviceID="*"/>`, 5*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	if r.Resultado != "Success" {
+		return nil, &ErrFCC{r.Resultado}
+	}
+	var t xmlEstados
+	if err := xml.Unmarshal([]byte(r.XML), &t); err != nil {
+		return nil, err
+	}
+	out := map[int]string{}
+	for _, d := range t.D {
+		out[atoiS(d.DeviceID)] = d.State
+	}
+	return out, nil
+}

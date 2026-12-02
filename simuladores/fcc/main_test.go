@@ -1,0 +1,152 @@
+package main
+
+import (
+	"encoding/binary"
+	"fmt"
+	"io"
+	"net"
+	"strings"
+	"testing"
+	"time"
+)
+
+type cli struct {
+	t *testing.T
+	c net.Conn
+}
+
+func conectar(t *testing.T, f *fcc) *cli {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		b, err := l.Accept()
+		if err == nil {
+			f.servir(b)
+		}
+		l.Close()
+	}()
+	a, err := net.Dial("tcp", l.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &cli{t, a}
+}
+
+func (c *cli) enviar(x string) {
+	p := []byte(x)
+	h := make([]byte, 6)
+	binary.BigEndian.PutUint32(h, uint32(len(p)))
+	c.c.Write(append(h, p...))
+}
+
+func (c *cli) leer() string {
+	c.c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	h := make([]byte, 6)
+	if _, err := io.ReadFull(c.c, h); err != nil {
+		c.t.Fatalf("lectura: %v", err)
+	}
+	b := make([]byte, binary.BigEndian.Uint32(h))
+	io.ReadFull(c.c, b)
+	return string(b)
+}
+
+// lee hasta encontrar un mensaje que contenga sub
+func (c *cli) hasta(sub string) string {
+	for i := 0; i < 20; i++ {
+		m := c.leer()
+		if strings.Contains(m, sub) {
+			return m
+		}
+	}
+	c.t.Fatalf("no llegó %q", sub)
+	return ""
+}
+
+func req(tipo, app, id, cuerpo string) string {
+	return fmt.Sprintf(`<ServiceRequest RequestType="%s" ApplicationSender="%s" WorkstationID="W" RequestID="%s"><POSdata><POSTimeStamp>2026-01-01T00:00:00</POSTimeStamp>%s</POSdata></ServiceRequest>`, tipo, app, id, cuerpo)
+}
+
+func logon(c *cli, app string) {
+	c.enviar(req("LogOn", app, "1", "<InterfaceVersion>1.0</InterfaceVersion>"))
+	if r := c.leer(); !strings.Contains(r, `OverallResult="Success"`) {
+		c.t.Fatalf("logon: %s", r)
+	}
+}
+
+func TestLogOnValidaciones(t *testing.T) {
+	f := nuevo("FDC_READY", 5, 10*time.Millisecond, 10*time.Millisecond)
+	c := conectar(t, f)
+	c.enviar(req("GetTotals", "POS1", "1", ""))
+	if r := c.leer(); !strings.Contains(r, "NoLogon") {
+		t.Fatalf("esperaba NoLogon: %s", r)
+	}
+	c.enviar(req("LogOn", "POS1", "2", ""))
+	if r := c.leer(); !strings.Contains(r, "ValidationError") {
+		t.Fatalf("esperaba ValidationError: %s", r)
+	}
+	logon(c, "POS1")
+	// POSReady (nombre del estándar) debe ser rechazado y cerrar
+	c.enviar(`<FDCMessage MessageType="POSReady" ApplicationSender="POS1" WorkstationID="W" MessageID="1"/>`)
+	if r := c.leer(); !strings.Contains(r, "MissingMandatoryData") {
+		t.Fatalf("esperaba MissingMandatoryData: %s", r)
+	}
+}
+
+func TestVentaCompletaConToken(t *testing.T) {
+	f := nuevo("FDC_READY", 5, 10*time.Millisecond, 10*time.Millisecond)
+	c := conectar(t, f)
+	logon(c, "POS1")
+	c.enviar(req("AuthoriseFuelPoint", "POS1", "2", `<DeviceClass Type="FP" DeviceID="2"><MaxTrxAmount>50.00</MaxTrxAmount><ReleaseToken>VENTA-0001</ReleaseToken><LockFuelSaleTrx>true</LockFuelSaleTrx></DeviceClass>`))
+	if r := c.hasta("AuthoriseFuelPoint"); !strings.Contains(r, "ERRCD_OK") {
+		t.Fatalf("autorizar: %s", r)
+	}
+	trx := c.hasta(`MessageType="FuelSaleTrx"`)
+	for _, s := range []string{"<State>Locked</State>", "<ReleaseToken>VENTA-0001</ReleaseToken>", "<Amount>50.00</Amount>", "<Volume>10.000</Volume>"} {
+		if !strings.Contains(trx, s) {
+			t.Fatalf("falta %s en %s", s, trx)
+		}
+	}
+	// Otro cliente no puede limpiar una venta bloqueada por POS1
+	c2 := conectar(t, f)
+	logon(c2, "FLOTA1")
+	seq := trx[strings.Index(trx, `TransactionSeqNo="`)+18:]
+	seq = seq[:strings.Index(seq, `"`)]
+	c2.enviar(req("ClearFuelSaleTrx", "FLOTA1", "3", `<DeviceClass Type="FP" DeviceID="2" TransactionSeqNo="`+seq+`"/>`))
+	if r := c2.leer(); !strings.Contains(r, "ERRCD_TRANSLOCKED") {
+		t.Fatalf("esperaba TRANSLOCKED: %s", r)
+	}
+	// El dueño limpia
+	c.enviar(req("ClearFuelSaleTrx", "POS1", "4", `<DeviceClass Type="FP" DeviceID="2" TransactionSeqNo="`+seq+`"/>`))
+	c.hasta("ClearFuelSaleTrx")
+	// totales actualizados
+	c.enviar(req("GetTotals", "POS1", "5", ""))
+	if r := c.hasta("GetTotals"); !strings.Contains(r, "<Amount>50.00</Amount>") {
+		t.Fatalf("totales: %s", r)
+	}
+}
+
+func TestDesbloqueoAlCaerPOS(t *testing.T) {
+	f := nuevo("FDC_READY", 5, 10*time.Millisecond, 10*time.Millisecond)
+	c := conectar(t, f)
+	logon(c, "POS1")
+	c2 := conectar(t, f)
+	logon(c2, "POS2")
+	c.enviar(req("AuthoriseFuelPoint", "POS1", "2", `<DeviceClass Type="FP" DeviceID="1"><MaxTrxAmount>10</MaxTrxAmount><ReleaseToken>T1</ReleaseToken><LockFuelSaleTrx>true</LockFuelSaleTrx></DeviceClass>`))
+	c.hasta(`<State>Locked</State>`)
+	c.c.Close() // cae POS1
+	if r := c2.hasta(`<State>Payable</State>`); !strings.Contains(r, "T1") {
+		t.Fatalf("esperaba venta liberada con token: %s", r)
+	}
+}
+
+func TestSurtidorOcupadoYLimite(t *testing.T) {
+	f := nuevo("FDC_ERRORSTATE", 5, 10*time.Millisecond, 10*time.Millisecond)
+	c := conectar(t, f)
+	logon(c, "POS1")
+	c.enviar(req("AuthoriseFuelPoint", "POS1", "2", `<DeviceClass Type="FP" DeviceID="1"><MaxTrxAmount>10</MaxTrxAmount><ReleaseToken>T</ReleaseToken></DeviceClass>`))
+	if r := c.leer(); !strings.Contains(r, "ERRCD_DEVLOCK") {
+		t.Fatalf("esperaba DEVLOCK: %s", r)
+	}
+}

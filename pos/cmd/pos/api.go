@@ -1,0 +1,329 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"estacion/pos/internal/acceso"
+	"estacion/pos/internal/almacen"
+	"estacion/pos/internal/servicio"
+	"estacion/pos/internal/venta"
+)
+
+type ventaJSON struct {
+	ID         string  `json:"id"`
+	Cara       int     `json:"cara"`
+	Estado     string  `json:"estado"`
+	FormaPago  string  `json:"forma_pago"`
+	Monto      float64 `json:"monto"`
+	Volumen    float64 `json:"volumen"`
+	Precio     float64 `json:"precio"`
+	LecturaIni float64 `json:"lectura_inicial"`
+	LecturaFin float64 `json:"lectura_final"`
+	Anomalia   string  `json:"anomalia,omitempty"`
+}
+
+func aJSON(v *almacen.Venta) ventaJSON {
+	return ventaJSON{v.ID, v.Cara, string(v.Estado), v.FormaPago, v.Monto, v.Volumen, v.Precio, v.LecturaIni, v.LecturaFin, v.Anomalia}
+}
+
+func responder(w http.ResponseWriter, code int, x any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(x)
+}
+
+func fallo(w http.ResponseWriter, err error) {
+	code := http.StatusBadRequest
+	var et venta.ErrTransicion
+	var bl acceso.ErrBloqueada
+	switch {
+	case errors.As(err, &bl):
+		code = http.StatusTooManyRequests
+		w.Header().Set("Retry-After", strconv.Itoa(int(time.Until(bl.Hasta).Seconds())+1))
+	case errors.Is(err, acceso.ErrNoAutenticado), errors.Is(err, acceso.ErrCredenciales), errors.Is(err, acceso.ErrTerminalInvalida):
+		code = http.StatusUnauthorized
+	case errors.Is(err, acceso.ErrSinPermiso):
+		code = http.StatusForbidden
+	case errors.Is(err, acceso.ErrNoExiste), errors.Is(err, almacen.ErrNoExiste):
+		code = http.StatusNotFound
+	case errors.Is(err, acceso.ErrPINEnUso), errors.Is(err, acceso.ErrNombreEnUso), errors.Is(err, acceso.ErrAutoModificacion),
+		errors.Is(err, almacen.ErrCaraOcupada), errors.Is(err, servicio.ErrEstado), errors.As(err, &et):
+		code = http.StatusConflict
+	case errors.Is(err, servicio.ErrFCCDesconectado):
+		code = http.StatusServiceUnavailable
+	}
+	body := map[string]any{"error": err.Error()}
+	if errors.As(err, &bl) {
+		body["bloqueada_hasta"] = bl.Hasta
+	}
+	responder(w, code, body)
+}
+
+type api struct {
+	svc *servicio.Servicio
+	acc *acceso.Servicio
+}
+
+type manejador func(http.ResponseWriter, *http.Request, *acceso.Sesion)
+
+func token(r *http.Request) string {
+	h := r.Header.Get("Authorization")
+	if len(h) > 7 && strings.EqualFold(h[:7], "bearer ") {
+		return strings.TrimSpace(h[7:])
+	}
+	return ""
+}
+
+// protegido exige sesión válida (token + clave de la terminal). Con PIN temporal solo deja pasar
+// las rutas marcadas permitirTemporal. perm vacío = basta con estar autenticado.
+func (a *api) protegido(perm acceso.Permiso, permitirTemporal bool, h manejador) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ses, err := a.acc.Autenticar(r.Header.Get("X-Terminal-Key"), token(r))
+		if err != nil {
+			fallo(w, err)
+			return
+		}
+		if ses.Usuario.PinTemporal && !permitirTemporal {
+			responder(w, http.StatusForbidden, map[string]string{"error": "debe cambiar el PIN antes de continuar", "codigo": "PIN_TEMPORAL"})
+			return
+		}
+		if perm != "" && !ses.Tiene(perm) {
+			fallo(w, acceso.ErrSinPermiso)
+			return
+		}
+		h(w, r, ses)
+	}
+}
+
+func leerJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16))
+	if err := dec.Decode(dst); err != nil {
+		responder(w, 400, map[string]string{"error": "json inválido"})
+		return false
+	}
+	return true
+}
+
+type sesionJSON struct {
+	Token       string           `json:"token,omitempty"`
+	Usuario     acceso.Usuario   `json:"usuario"`
+	Terminal    string           `json:"terminal"`
+	Permisos    []acceso.Permiso `json:"permisos"`
+	PinTemporal bool             `json:"pin_temporal"`
+}
+
+func aSesion(tok string, s *acceso.Sesion) sesionJSON {
+	return sesionJSON{tok, s.Usuario, s.TerminalID, acceso.Permisos(s.Usuario.Perfil), s.Usuario.PinTemporal}
+}
+
+// ventaVisible: quien no puede ver todas, solo ve las suyas; las ajenas responden 404.
+func ventaVisible(ses *acceso.Sesion, v *almacen.Venta) bool {
+	return ses.Tiene(acceso.VentaVerTodas) || v.Operador == ses.Usuario.ID
+}
+
+func nuevaAPI(svc *servicio.Servicio, acc *acceso.Servicio) http.Handler {
+	a := &api{svc, acc}
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /v1/estado", func(w http.ResponseWriter, r *http.Request) {
+		responder(w, 200, map[string]any{"fusion_conectado": svc.Conectado()})
+	})
+
+	// --- sesión ---
+	mux.HandleFunc("POST /v1/sesion", func(w http.ResponseWriter, r *http.Request) {
+		var p struct {
+			PIN string `json:"pin"`
+		}
+		if !leerJSON(w, r, &p) {
+			return
+		}
+		tok, ses, err := acc.Login(r.Header.Get("X-Terminal-Key"), p.PIN)
+		if err != nil {
+			fallo(w, err)
+			return
+		}
+		responder(w, 201, aSesion(tok, ses))
+	})
+	mux.HandleFunc("GET /v1/sesion", a.protegido("", true, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		responder(w, 200, aSesion("", ses))
+	}))
+	mux.HandleFunc("DELETE /v1/sesion", a.protegido("", true, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		if err := acc.Logout(ses); err != nil {
+			fallo(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	mux.HandleFunc("POST /v1/sesion/pin", a.protegido("", true, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		var p struct {
+			Actual string `json:"pin_actual"`
+			Nuevo  string `json:"pin_nuevo"`
+		}
+		if !leerJSON(w, r, &p) {
+			return
+		}
+		if err := acc.CambiarPIN(ses, p.Actual, p.Nuevo); err != nil {
+			fallo(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+
+	// --- usuarios ---
+	mux.HandleFunc("GET /v1/usuarios", a.protegido(acceso.UsuariosVer, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		l, err := acc.Usuarios(ses)
+		if err != nil {
+			fallo(w, err)
+			return
+		}
+		responder(w, 200, l)
+	}))
+	mux.HandleFunc("POST /v1/usuarios", a.protegido(acceso.UsuariosAdministrar, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		var p struct {
+			Nombre string        `json:"nombre"`
+			Perfil acceso.Perfil `json:"perfil"`
+			PIN    string        `json:"pin"`
+		}
+		if !leerJSON(w, r, &p) {
+			return
+		}
+		u, err := acc.CrearUsuario(ses, p.Nombre, p.Perfil, p.PIN)
+		if err != nil {
+			fallo(w, err)
+			return
+		}
+		responder(w, 201, u)
+	}))
+	mux.HandleFunc("PATCH /v1/usuarios/{id}", a.protegido(acceso.UsuariosAdministrar, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		var p struct {
+			Nombre *string        `json:"nombre"`
+			Perfil *acceso.Perfil `json:"perfil"`
+			Activo *bool          `json:"activo"`
+		}
+		if !leerJSON(w, r, &p) {
+			return
+		}
+		u, err := acc.ActualizarUsuario(ses, r.PathValue("id"), acceso.Cambios{Nombre: p.Nombre, Perfil: p.Perfil, Activo: p.Activo})
+		if err != nil {
+			fallo(w, err)
+			return
+		}
+		responder(w, 200, u)
+	}))
+	mux.HandleFunc("POST /v1/usuarios/{id}/pin", a.protegido(acceso.UsuariosResetPIN, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		var p struct {
+			PIN string `json:"pin"`
+		}
+		if !leerJSON(w, r, &p) {
+			return
+		}
+		if err := acc.ResetPIN(ses, r.PathValue("id"), p.PIN); err != nil {
+			fallo(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+
+	// --- terminales ---
+	mux.HandleFunc("GET /v1/terminales", a.protegido(acceso.TerminalesVer, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		l, err := acc.Terminales(ses)
+		if err != nil {
+			fallo(w, err)
+			return
+		}
+		responder(w, 200, l)
+	}))
+	mux.HandleFunc("POST /v1/terminales", a.protegido(acceso.TerminalesAdministrar, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		var p struct {
+			Nombre string `json:"nombre"`
+			Tipo   string `json:"tipo"`
+		}
+		if !leerJSON(w, r, &p) {
+			return
+		}
+		t, clave, err := acc.CrearTerminal(ses, p.Nombre, p.Tipo)
+		if err != nil {
+			fallo(w, err)
+			return
+		}
+		// la clave solo se muestra aquí
+		responder(w, 201, map[string]any{"terminal": t, "clave": clave})
+	}))
+	mux.HandleFunc("PATCH /v1/terminales/{id}", a.protegido(acceso.TerminalesAdministrar, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		var p struct {
+			Activa bool `json:"activa"`
+		}
+		if !leerJSON(w, r, &p) {
+			return
+		}
+		if err := acc.ActivarTerminal(ses, r.PathValue("id"), p.Activa); err != nil {
+			fallo(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	mux.HandleFunc("POST /v1/terminales/{id}/desbloqueo", a.protegido(acceso.TerminalesDesbloquear, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		if err := acc.DesbloquearTerminal(ses, r.PathValue("id")); err != nil {
+			fallo(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+
+	// --- ventas: operador y terminal salen de la sesión, no del cuerpo ---
+	mux.HandleFunc("POST /v1/ventas", a.protegido(acceso.VentaCrear, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		var p struct {
+			RequestID string  `json:"request_id"`
+			Cara      int     `json:"cara"`
+			Producto  int     `json:"producto"`
+			FormaPago string  `json:"forma_pago"`
+			Monto     float64 `json:"monto"`
+		}
+		if !leerJSON(w, r, &p) {
+			return
+		}
+		v, err := svc.CrearVenta(servicio.Pedido{RequestID: p.RequestID, Cara: p.Cara, Producto: p.Producto, FormaPago: p.FormaPago, Monto: p.Monto,
+			Operador: ses.Usuario.ID, Terminal: ses.TerminalID})
+		if err != nil {
+			fallo(w, err)
+			return
+		}
+		if v.Operador != ses.Usuario.ID { // request_id reutilizado por otro usuario
+			fallo(w, almacen.ErrNoExiste)
+			return
+		}
+		responder(w, 201, aJSON(v))
+	}))
+	mux.HandleFunc("GET /v1/ventas/{id}", a.protegido("", false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		v, err := svc.Obtener(r.PathValue("id"))
+		if err == nil && !ventaVisible(ses, v) {
+			err = almacen.ErrNoExiste
+		}
+		if err != nil {
+			fallo(w, err)
+			return
+		}
+		responder(w, 200, aJSON(v))
+	}))
+	mux.HandleFunc("POST /v1/ventas/{id}/cobro", a.protegido(acceso.VentaCobrar, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		v, err := svc.Obtener(r.PathValue("id"))
+		if err == nil && !ventaVisible(ses, v) {
+			err = almacen.ErrNoExiste
+		}
+		if err == nil {
+			v, err = svc.Cobrar(v.ID)
+		}
+		if err != nil {
+			fallo(w, err)
+			return
+		}
+		responder(w, 200, aJSON(v))
+	}))
+	return mux
+}

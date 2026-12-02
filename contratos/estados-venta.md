@@ -1,0 +1,5 @@
+# Contrato v0 – Estados de venta
+CREADA → AUTORIZANDO → AUTORIZADA → ABIERTA → DESPACHANDO → COLGADA → COBRANDO → IMPRIMIENDO → CERRADA
+Laterales: COBRO_EN_TERMINAL, COBRO_INCIERTO, COBRO_RECHAZADO, EN_HOLD, EXPIRADA, CANCELADA, DELEGADA_FLOTA, FLOTA_PENDIENTE_CONFIRMAR
+
+Regla: todo comando lleva `request_id` (idempotente). `ReleaseToken` del FCC = id de venta del POS.

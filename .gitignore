@@ -1,0 +1,9 @@
+# binarios y datos locales
+/bin/
+*-linux-amd64
+*-darwin-*
+*-windows-*
+*.db
+*.db-*
+*.log
+sonda.log

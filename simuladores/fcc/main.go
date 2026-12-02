@@ -1,0 +1,508 @@
+// Simulador de Fusion (IFSF FDC) basado en el laboratorio Fusion 5.9.9.
+// Imita sus particularidades: LogOn exige InterfaceVersion, latido POS_Ready/FDC_Ready cada 10 s,
+// "POSReady" se rechaza, NoLogon sin sesión, cierre a los 30 s sin latido.
+package main
+
+import (
+	"encoding/binary"
+	"encoding/xml"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"strings"
+	"sync"
+	"time"
+)
+
+type deviceClass struct {
+	Type             string `xml:"Type,attr"`
+	DeviceID         string `xml:"DeviceID,attr"`
+	NozzleNo         string `xml:"NozzleNo,attr"`
+	TransactionSeqNo string `xml:"TransactionSeqNo,attr"`
+	MaxTrxAmount     string `xml:"MaxTrxAmount"`
+	MaxTrxVolume     string `xml:"MaxTrxVolume"`
+	ReleaseToken     string `xml:"ReleaseToken"`
+	LockFuelSaleTrx  string `xml:"LockFuelSaleTrx"`
+	Products         []struct {
+		No string `xml:"ProductNo,attr"`
+	} `xml:"ReleasedProducts>Product"`
+}
+
+type mensaje struct {
+	XMLName     xml.Name
+	RequestType string `xml:"RequestType,attr"`
+	MessageType string `xml:"MessageType,attr"`
+	App         string `xml:"ApplicationSender,attr"`
+	WS          string `xml:"WorkstationID,attr"`
+	RequestID   string `xml:"RequestID,attr"`
+	POS         struct {
+		InterfaceVersion string      `xml:"InterfaceVersion"`
+		Device           deviceClass `xml:"DeviceClass"`
+	} `xml:"POSdata"`
+}
+
+type venta struct {
+	Seq      int
+	Pump     int
+	Nozzle   int
+	Producto int
+	Monto    float64
+	Volumen  float64
+	Precio   float64
+	Estado   string // Payable | Locked
+	Token    string
+	LockedBy string
+	AuthBy   string
+}
+
+type surtidor struct {
+	Estado  string
+	Locked  string
+	Totales [3]struct{ Monto, Vol float64 }
+}
+
+type sesion struct {
+	c      net.Conn
+	app    string
+	ws     string
+	logged bool
+	mu     sync.Mutex
+	ultimo time.Time
+}
+
+type fcc struct {
+	mu         sync.Mutex
+	surt       [4]*surtidor
+	ventas     []*venta
+	seq        int
+	sesiones   map[*sesion]bool
+	precio     float64
+	tInicio    time.Duration
+	tDespacho  time.Duration
+	prodNozzle [3]int
+}
+
+func nuevo(estado string, precio float64, tIni, tDes time.Duration) *fcc {
+	f := &fcc{sesiones: map[*sesion]bool{}, precio: precio, tInicio: tIni, tDespacho: tDes, seq: 120300, prodNozzle: [3]int{3, 6, 8}}
+	for i := range f.surt {
+		f.surt[i] = &surtidor{Estado: estado}
+	}
+	return f
+}
+
+func ts() string { return time.Now().Format("2006-01-02T15:04:05") }
+
+func (s *sesion) enviar(xmlStr string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := []byte(`<?xml version="1.0" encoding="UTF-8" ?>` + "\n" + xmlStr)
+	h := make([]byte, 6)
+	binary.BigEndian.PutUint32(h[0:4], uint32(len(p)))
+	s.c.Write(append(h, p...))
+}
+
+func resp(m *mensaje, resultado, cuerpo string) string {
+	if cuerpo == "" {
+		return fmt.Sprintf(`<ServiceResponse RequestType="%s" ApplicationSender="%s" WorkstationID="%s" RequestID="%s" OverallResult="%s" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" />`, m.RequestType, m.App, m.WS, m.RequestID, resultado)
+	}
+	return fmt.Sprintf(`<ServiceResponse RequestType="%s" ApplicationSender="%s" WorkstationID="%s" RequestID="%s" OverallResult="%s" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+    <FDCdata>
+        <FDCTimeStamp>%s</FDCTimeStamp>
+%s    </FDCdata>
+</ServiceResponse>`, m.RequestType, m.App, m.WS, m.RequestID, resultado, ts(), cuerpo)
+}
+
+func ok(m *mensaje, dev string) string {
+	return resp(m, "Success", dev+"        <ErrorCode>ERRCD_OK</ErrorCode>\n")
+}
+
+func (f *fcc) difundir(x string) {
+	f.mu.Lock()
+	var ss []*sesion
+	for s := range f.sesiones {
+		if s.logged {
+			ss = append(ss, s)
+		}
+	}
+	f.mu.Unlock()
+	for _, s := range ss {
+		s.enviar(x)
+	}
+}
+
+var msgID = 0
+
+func (f *fcc) fpStateChange(i int) string {
+	s := f.surt[i-1]
+	msgID++
+	var nz strings.Builder
+	for n := 1; n <= 3; n++ {
+		up := "NozzleDown"
+		if (s.Estado == "FDC_STARTED" || s.Estado == "FDC_FUELLING") && n == 1 {
+			up = "NozzleUp"
+		}
+		fmt.Fprintf(&nz, `            <Nozzle NozzleNo="%d"><LogicalNozzle>%s</LogicalNozzle><LogicalState>Unlocked</LogicalState><TankLogicalState>Unlocked</TankLogicalState><ErrorCode>ERRCD_OK</ErrorCode></Nozzle>`+"\n", n, up)
+	}
+	return fmt.Sprintf(`<FDCMessage MessageType="FPStateChange" ApplicationSender="FDC" WorkstationID="FDC01" MessageID="%d" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+    <FDCdata>
+        <FDCTimeStamp>%s</FDCTimeStamp>
+        <DeviceClass Type="FP" DeviceID="%d" PumpNo="%d">
+            <DeviceState>%s</DeviceState>
+            <LockingApplicationSender>%s</LockingApplicationSender>
+%s        </DeviceClass>
+    </FDCdata>
+</FDCMessage>`, msgID, ts(), i, i, s.Estado, s.Locked, nz.String())
+}
+
+func (f *fcc) fuelSaleTrx(v *venta) string {
+	msgID++
+	return fmt.Sprintf(`<FDCMessage MessageType="FuelSaleTrx" ApplicationSender="FDC" WorkstationID="FDC01" MessageID="%d" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+    <FDCdata>
+        <FDCTimeStamp>%s</FDCTimeStamp>
+        <DeviceClass Type="FP" DeviceID="%d" PumpNo="%d" NozzleNo="%d" TransactionSeqNo="%d">
+            <State>%s</State>
+            <ReleaseToken>%s</ReleaseToken>
+            <FuelMode ModeNo="1"></FuelMode>
+            <Amount>%.2f</Amount>
+            <Volume>%.3f</Volume>
+            <UnitPrice>%.3f</UnitPrice>
+            <ProductNo1>%d</ProductNo1>
+            <LockingApplicationSender>%s</LockingApplicationSender>
+            <AuthorisationApplicationSender>%s</AuthorisationApplicationSender>
+            <ErrorCode>ERRCD_OK</ErrorCode>
+        </DeviceClass>
+    </FDCdata>
+</FDCMessage>`, msgID, ts(), v.Pump, v.Pump, v.Nozzle, v.Seq, v.Estado, v.Token, v.Monto, v.Volumen, v.Precio, v.Producto, v.LockedBy, v.AuthBy)
+}
+
+func atoi(s string) int {
+	n := 0
+	fmt.Sscanf(s, "%d", &n)
+	return n
+}
+
+func (f *fcc) despachar(i int, nozzle int, v *venta, lock string) {
+	time.Sleep(f.tInicio)
+	f.mu.Lock()
+	f.surt[i-1].Estado = "FDC_STARTED"
+	x := f.fpStateChange(i)
+	f.mu.Unlock()
+	f.difundir(x)
+	time.Sleep(f.tInicio)
+	f.mu.Lock()
+	f.surt[i-1].Estado = "FDC_FUELLING"
+	x = f.fpStateChange(i)
+	f.mu.Unlock()
+	f.difundir(x)
+	time.Sleep(f.tDespacho)
+	f.mu.Lock()
+	s := f.surt[i-1]
+	s.Totales[nozzle-1].Monto += v.Monto
+	s.Totales[nozzle-1].Vol += v.Volumen
+	if lock == "true" && f.conectadoLocked(v.AuthBy) {
+		v.Estado = "Locked"
+		v.LockedBy = v.AuthBy
+		s.Locked = v.AuthBy
+	} else {
+		v.Estado = "Payable"
+	}
+	f.ventas = append(f.ventas, v)
+	s.Estado = "FDC_READY"
+	x1 := f.fuelSaleTrx(v)
+	x2 := f.fpStateChange(i)
+	f.mu.Unlock()
+	f.difundir(x1)
+	f.difundir(x2)
+}
+
+// conectadoLocked: el llamador ya tiene f.mu. Un POS desconectado no puede ser dueño de un bloqueo.
+func (f *fcc) conectadoLocked(app string) bool {
+	for s := range f.sesiones {
+		if s.logged && s.app == app {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *fcc) manejar(s *sesion, m *mensaje) {
+	if m.XMLName.Local == "FDCMessage" {
+		if m.MessageType == "POS_Ready" {
+			return
+		}
+		s.enviar(`<ServiceResponse RequestType="` + m.MessageType + `" ApplicationSender="" WorkstationID="" RequestID="" OverallResult="MissingMandatoryData" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" />`)
+		s.c.Close()
+		return
+	}
+	switch m.RequestType {
+	case "LogOn":
+		if m.POS.InterfaceVersion == "" {
+			s.enviar(resp(m, "ValidationError", ""))
+			return
+		}
+		s.logged, s.app, s.ws = true, m.App, m.WS
+		s.enviar(resp(m, "Success", "        <InterfaceVersion>1.0</InterfaceVersion>\n        <ErrorCode>ERRCD_OK</ErrorCode>\n"))
+		return
+	case "LogOff":
+		s.enviar(ok(m, ""))
+		s.logged = false
+		return
+	}
+	if !s.logged {
+		s.enviar(resp(m, "NoLogon", ""))
+		return
+	}
+	d := m.POS.Device
+	switch m.RequestType {
+	case "VersionInfo":
+		s.enviar(resp(m, "Success", "        <InterfaceVersion>1.0</InterfaceVersion>\n        <FDCsupplier>SIMULADOR (Fusion)</FDCsupplier>\n        <FDCrelease>5.9.9</FDCrelease>\n        <FDCversion>2.2.2</FDCversion>\n        <ErrorCode>ERRCD_OK</ErrorCode>\n"))
+	case "GetCountrySettings":
+		s.enviar(resp(m, "Success", "        <VolumeUnit>Gallons</VolumeUnit>\n        <CurrencyCode>USD</CurrencyCode>\n        <LevelUnit>inch</LevelUnit>\n        <TemperatureUnit>Far</TemperatureUnit>\n        <CountryCode>0001</CountryCode>\n        <ErrorCode>ERRCD_OK</ErrorCode>\n"))
+	case "GetProductTable":
+		s.enviar(resp(m, "Success", "        <FuelProducts>\n            <Product ProductNo=\"3\" ProductName=\"Gasolina Excellium\" />\n            <Product ProductNo=\"6\" ProductName=\"Gasolina Regular\" />\n            <Product ProductNo=\"7\" ProductName=\"Diesel Regular\" />\n            <Product ProductNo=\"8\" ProductName=\"Diesel Excellium\" />\n            <Product ProductNo=\"9\" ProductName=\"Gasolina Racing X\" />\n        </FuelProducts>\n        <ErrorCode>ERRCD_OK</ErrorCode>\n"))
+	case "GetModeTable":
+		s.enviar(resp(m, "Success", "        <FuelMode ModeNo=\"1\" ModeName=\"fuelm01\" />\n        <ErrorCode>ERRCD_OK</ErrorCode>\n"))
+	case "GetTLGConfiguration":
+		s.enviar(resp(m, "WrongConfiguration", ""))
+	case "GetFPState":
+		var b strings.Builder
+		f.mu.Lock()
+		for i, sp := range f.surt {
+			fmt.Fprintf(&b, "        <DeviceClass Type=\"FP\" DeviceID=\"%d\">\n            <DeviceState>%s</DeviceState>\n            <LockingApplicationSender>%s</LockingApplicationSender>\n            <ErrorCode>ERRCD_OK</ErrorCode>\n        </DeviceClass>\n", i+1, sp.Estado, sp.Locked)
+		}
+		f.mu.Unlock()
+		s.enviar(resp(m, "Success", b.String()))
+	case "GetTotals":
+		var b strings.Builder
+		f.mu.Lock()
+		for i, sp := range f.surt {
+			for n := 0; n < 3; n++ {
+				fmt.Fprintf(&b, "        <DeviceClass Type=\"FP\" DeviceID=\"%d\" PumpNo=\"%d\" NozzleNo=\"%d\">\n            <Amount>%.2f</Amount>\n            <Volume>%.3f</Volume>\n            <ProductNo1>%d</ProductNo1>\n            <ErrorCode>ERRCD_OK</ErrorCode>\n        </DeviceClass>\n", i+1, i+1, n+1, sp.Totales[n].Monto, sp.Totales[n].Vol, f.prodNozzle[n])
+			}
+		}
+		f.mu.Unlock()
+		s.enviar(resp(m, "Success", b.String()))
+	case "GetAvailableFuelSaleTrxs":
+		var b strings.Builder
+		f.mu.Lock()
+		for _, v := range f.ventas {
+			fmt.Fprintf(&b, "        <DeviceClass Type=\"FP\" DeviceID=\"%d\" PumpNo=\"%d\" TransactionSeqNo=\"%d\">\n            <State>%s</State>\n            <ReleaseToken>%s</ReleaseToken>\n            <ErrorCode>ERRCD_OK</ErrorCode>\n        </DeviceClass>\n", v.Pump, v.Pump, v.Seq, v.Estado, v.Token)
+		}
+		f.mu.Unlock()
+		if b.Len() == 0 {
+			b.WriteString("        <DeviceClass Type=\"FP\" DeviceID=\"1\" PumpNo=\"1\">\n            <ErrorCode>ERRCD_NOTRANS</ErrorCode>\n        </DeviceClass>\n")
+		}
+		s.enviar(resp(m, "Success", b.String()))
+	case "GetFuelSaleTrxDetails", "GetFuelSalesTrxDetails":
+		var b strings.Builder
+		f.mu.Lock()
+		for _, v := range f.ventas {
+			if d.DeviceID != "*" && d.DeviceID != "" && atoi(d.DeviceID) != v.Pump {
+				continue
+			}
+			fmt.Fprintf(&b, "        <DeviceClass Type=\"FP\" DeviceID=\"%d\" PumpNo=\"%d\" NozzleNo=\"%d\" TransactionSeqNo=\"%d\">\n            <State>%s</State>\n            <ReleaseToken>%s</ReleaseToken>\n            <Amount>%.2f</Amount>\n            <Volume>%.3f</Volume>\n            <UnitPrice>%.3f</UnitPrice>\n            <ProductNo1>%d</ProductNo1>\n            <LockingApplicationSender>%s</LockingApplicationSender>\n            <ErrorCode>ERRCD_OK</ErrorCode>\n        </DeviceClass>\n", v.Pump, v.Pump, v.Nozzle, v.Seq, v.Estado, v.Token, v.Monto, v.Volumen, v.Precio, v.Producto, v.LockedBy)
+		}
+		f.mu.Unlock()
+		if b.Len() == 0 {
+			b.WriteString("        <DeviceClass Type=\"FP\" DeviceID=\"1\" PumpNo=\"1\">\n            <ErrorCode>ERRCD_NOTRANS</ErrorCode>\n        </DeviceClass>\n")
+		}
+		s.enviar(resp(m, "Success", b.String()))
+	case "OpenDevice":
+		i := atoi(d.DeviceID)
+		if i < 1 || i > 4 {
+			s.enviar(resp(m, "Success", fmt.Sprintf("        <DeviceClass Type=\"FP\" DeviceID=\"%s\"><ErrorCode>ERRCD_BADDEV</ErrorCode></DeviceClass>\n", d.DeviceID)))
+			return
+		}
+		f.mu.Lock()
+		if f.surt[i-1].Estado == "FDC_CLOSED" {
+			f.surt[i-1].Estado = "FDC_READY"
+		}
+		x := f.fpStateChange(i)
+		f.mu.Unlock()
+		s.enviar(ok(m, fmt.Sprintf("        <DeviceClass Type=\"FP\" DeviceID=\"%d\">\n            ", i)+"</DeviceClass>\n"))
+		f.difundir(x)
+	case "AuthoriseFuelPoint":
+		i := atoi(d.DeviceID)
+		f.mu.Lock()
+		if i < 1 || i > 4 {
+			f.mu.Unlock()
+			s.enviar(resp(m, "Success", "        <DeviceClass Type=\"FP\" DeviceID=\""+d.DeviceID+"\"><ErrorCode>ERRCD_BADDEV</ErrorCode></DeviceClass>\n"))
+			return
+		}
+		sp := f.surt[i-1]
+		if sp.Estado != "FDC_READY" {
+			f.mu.Unlock()
+			s.enviar(resp(m, "Success", fmt.Sprintf("        <DeviceClass Type=\"FP\" DeviceID=\"%d\"><ErrorCode>ERRCD_DEVLOCK</ErrorCode></DeviceClass>\n", i)))
+			return
+		}
+		sin := 0
+		for _, v := range f.ventas {
+			if v.Pump == i {
+				sin++
+			}
+		}
+		if sin >= 10 {
+			f.mu.Unlock()
+			s.enviar(resp(m, "Success", fmt.Sprintf("        <DeviceClass Type=\"FP\" DeviceID=\"%d\"><ErrorCode>ERRCD_MAXSTACKLIMIT</ErrorCode></DeviceClass>\n", i)))
+			return
+		}
+		// manguera: primera cuyo producto esté liberado
+		nozzle, prod := 1, f.prodNozzle[0]
+		if len(d.Products) > 0 {
+			nozzle = 0
+			for n, p := range f.prodNozzle {
+				for _, rp := range d.Products {
+					if atoi(rp.No) == p && nozzle == 0 {
+						nozzle, prod = n+1, p
+					}
+				}
+			}
+			if nozzle == 0 {
+				f.mu.Unlock()
+				s.enviar(resp(m, "Success", fmt.Sprintf("        <DeviceClass Type=\"FP\" DeviceID=\"%d\"><ErrorCode>ERRCD_BADPROD</ErrorCode></DeviceClass>\n", i)))
+				return
+			}
+		}
+		var monto, vol float64
+		fmt.Sscanf(d.MaxTrxAmount, "%f", &monto)
+		fmt.Sscanf(d.MaxTrxVolume, "%f", &vol)
+		if monto == 0 && vol > 0 {
+			monto = vol * f.precio
+		}
+		if monto == 0 {
+			monto = 20
+		}
+		vol = monto / f.precio
+		f.seq++
+		v := &venta{Seq: f.seq, Pump: i, Nozzle: nozzle, Producto: prod, Monto: monto, Volumen: vol, Precio: f.precio, Token: d.ReleaseToken, AuthBy: m.App}
+		sp.Estado = "FDC_AUTHORISED"
+		x := f.fpStateChange(i)
+		f.mu.Unlock()
+		s.enviar(ok(m, fmt.Sprintf("        <DeviceClass Type=\"FP\" DeviceID=\"%d\">\n            ", i)+"</DeviceClass>\n"))
+		f.difundir(x)
+		go f.despachar(i, nozzle, v, d.LockFuelSaleTrx)
+	case "LockFuelSaleTrx", "UnlockFuelSaleTrx", "ClearFuelSaleTrx":
+		seq := atoi(d.TransactionSeqNo)
+		f.mu.Lock()
+		var v *venta
+		idx := -1
+		for k, x := range f.ventas {
+			if x.Seq == seq {
+				v, idx = x, k
+			}
+		}
+		if v == nil {
+			f.mu.Unlock()
+			s.enviar(resp(m, "Success", fmt.Sprintf("        <DeviceClass Type=\"FP\" DeviceID=\"%s\" TransactionSeqNo=\"%d\"><ErrorCode>ERRCD_NOTRANS</ErrorCode></DeviceClass>\n", d.DeviceID, seq)))
+			return
+		}
+		if v.Estado == "Locked" && v.LockedBy != m.App && m.RequestType != "UnlockFuelSaleTrx" {
+			f.mu.Unlock()
+			s.enviar(resp(m, "Success", fmt.Sprintf("        <DeviceClass Type=\"FP\" DeviceID=\"%d\" TransactionSeqNo=\"%d\"><ErrorCode>ERRCD_TRANSLOCKED</ErrorCode></DeviceClass>\n", v.Pump, seq)))
+			return
+		}
+		switch m.RequestType {
+		case "LockFuelSaleTrx":
+			v.Estado, v.LockedBy = "Locked", m.App
+		case "UnlockFuelSaleTrx":
+			v.Estado, v.LockedBy = "Payable", ""
+		case "ClearFuelSaleTrx":
+			v.Estado = "Cleared"
+			f.ventas = append(f.ventas[:idx], f.ventas[idx+1:]...)
+		}
+		x := f.fuelSaleTrx(v)
+		f.mu.Unlock()
+		s.enviar(ok(m, fmt.Sprintf("        <DeviceClass Type=\"FP\" DeviceID=\"%d\" TransactionSeqNo=\"%d\">\n            ", v.Pump, seq)+"</DeviceClass>\n"))
+		f.difundir(x)
+	default:
+		s.enviar(resp(m, "UnknownRequest", ""))
+	}
+}
+
+func (f *fcc) servir(c net.Conn) {
+	s := &sesion{c: c, ultimo: time.Now()}
+	f.mu.Lock()
+	f.sesiones[s] = true
+	f.mu.Unlock()
+	defer func() {
+		c.Close()
+		f.mu.Lock()
+		delete(f.sesiones, s)
+		var xs []string
+		for _, v := range f.ventas { // al caer el POS que bloqueó, se desbloquea
+			if v.Estado == "Locked" && v.LockedBy == s.app && s.app != "" {
+				v.Estado, v.LockedBy = "Payable", ""
+				f.surt[v.Pump-1].Locked = ""
+				xs = append(xs, f.fuelSaleTrx(v))
+			}
+		}
+		f.mu.Unlock()
+		for _, x := range xs {
+			f.difundir(x)
+		}
+	}()
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() { // FDC_Ready y vigilancia del latido
+		t := time.NewTicker(10 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-t.C:
+				if s.logged && time.Since(s.ultimo) > 30*time.Second {
+					c.Close()
+					return
+				}
+				if s.logged {
+					msgID++
+					s.enviar(fmt.Sprintf(`<FDCMessage MessageType="FDC_Ready" ApplicationSender="%s" WorkstationID="%s" MessageID="%d" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><FDCdata><FDCTimeStamp>%s</FDCTimeStamp></FDCdata></FDCMessage>`, s.app, s.ws, msgID, ts()))
+				}
+			}
+		}
+	}()
+	for {
+		h := make([]byte, 6)
+		if _, err := io.ReadFull(c, h); err != nil {
+			return
+		}
+		n := binary.BigEndian.Uint32(h[0:4])
+		if n > 1<<20 {
+			return
+		}
+		body := make([]byte, n)
+		if _, err := io.ReadFull(c, body); err != nil {
+			return
+		}
+		var m mensaje
+		if err := xml.Unmarshal(body, &m); err != nil {
+			s.enviar(`<ServiceResponse RequestType="" ApplicationSender="" WorkstationID="" RequestID="" OverallResult="ValidationError" />`)
+			continue
+		}
+		s.ultimo = time.Now()
+		f.manejar(s, &m)
+	}
+}
+
+func main() {
+	addr := flag.String("escuchar", ":4710", "dirección de escucha")
+	estado := flag.String("estado", "FDC_READY", "estado inicial de los surtidores (FDC_READY, FDC_CLOSED, FDC_ERRORSTATE)")
+	precio := flag.Float64("precio", 5.0, "precio por galón")
+	flag.Parse()
+	f := nuevo(*estado, *precio, time.Second, 2*time.Second)
+	l, err := net.Listen("tcp", *addr)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println("Simulador FCC escuchando en", *addr)
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		go f.servir(c)
+	}
+}

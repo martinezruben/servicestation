@@ -1,0 +1,48 @@
+# Gestor de estación de servicio (República Dominicana)
+
+Dueño: Ruben (Santo Domingo). Idioma de trabajo: **español**. Respuestas cortas y directas.
+
+## Qué se construye
+- **POS de estación** (`pos/`, Go): único dueño del Fusion FCC (Wayne, IFSF FDC), TG Veeder-Root, pagos, e-CF DGII, impresión, sync con host maestro.
+- **App de terminal de pista** (Android, Sunmi V2/H10, impresora 58 mm): extensión del POS. PIN → inicio → nueva venta → surtidor abre → cuelga → cobra → imprime.
+- **Panel de estación** (web, hasta 20 caras) y **host maestro** (Go + PostgreSQL).
+- Pagos: efectivo, tarjeta (terminales AZUL/CardNET arrancados por el POS), crédito, flota (delegación vía FCC con transacción marcada).
+- Stack: Go, SQLite WAL `synchronous=FULL` (modernc, un solo escritor), PostgreSQL (host), Kotlin/Compose, TypeScript, OpenAPI.
+
+## Dónde está cada cosa
+- `docs/ARQUITECTURA_POS.md` (secciones 1–21), `ARQUITECTURA_APP_TERMINAL.md`, `PLAN_CONSTRUCCION.md` (fases), `PREGUNTAS_WAYNE.md` (1–22), `PERFILES_Y_ACCESO.md`.
+- `contratos/openapi.yaml`, `contratos/estados-venta.md`.
+- `simuladores/fcc`: simulador del Fusion (FDC, puerto 4710). `herramientas/sonda`: sonda de laboratorio (solo lectura).
+- `pos/internal/`: `fdc` (cliente), `venta` (estados), `almacen` (SQLite), `servicio` (lógica y reconciliación), `acceso` (usuarios, perfiles, terminales, sesiones).
+
+## Comandos
+- Pruebas: `make test` (usa `-race`). Compilar: `make build` (deja binarios en `bin/`).
+- POS contra simulador: `bin/sim-fcc -escuchar 127.0.0.1:4710` y `bin/pos -fcc 127.0.0.1:4710 -db prueba.db`.
+- Instalar: `bin/pos admin primer-gerente -nombre X` y `bin/pos admin nueva-terminal -nombre N -tipo pista|caja|panel`.
+
+## Flujo
+`main` protegida; todo por PR con CI verde (ver CONTRIBUTING.md). Nunca subir PIN, claves `tk_`, `.db` ni logs reales.
+
+## Hechos del laboratorio (Fusion Rel-5.9.9, FDC 2.2.2, Windows 10) — verificados
+- Message Router TCP 3011; IFSF FDC TCP 4710 (solo tras habilitar el módulo y reiniciar); web en 80. IP de laboratorio 192.168.1.20.
+- FDC: cabecera de 6 bytes (uint32 largo + uint16 algoritmo=0) + XML. `LogOn` exige `<InterfaceVersion>1.0</InterfaceVersion>`. Sin LogOn responde NoLogon.
+- Keepalive del POS: `FDCMessage MessageType="POS_Ready"` (con guion bajo) cada 10 s con MessageID creciente; `POSReady` se rechaza y el Fusion cierra. El Fusion manda `FDC_Ready` cada 10 s.
+- XSD estricto. `GetTotals` necesita `DeviceClass Type="FP" DeviceID="*" NozzleNo="*"`. `GetTLGConfiguration` da WrongConfiguration sin tanques.
+- Router: `len|5|2||POST|EVENT|dest|orig|params|^`, largo = len(cuerpo) − 2.
+- Config del laboratorio: 4 surtidores × 3 mangueras (productos 3, 6, 8), sin tanques, modo Full Service (hay que pasar a autoservicio), USD/galones (RD usa pesos), precios 999.9, surtidores en FDC_ERRORSTATE porque nada responde en el lazo.
+- **Sin verificar contra el Fusion real**: formatos de AuthoriseFuelPoint, Lock, Clear y GetFuelSaleTrxDetails (el simulador sigue el estándar IFSF; Wayne ya se desvió en POS_Ready). Probar apenas haya un surtidor o simulador en el lazo.
+- Mi entorno en la nube no alcanza IPs privadas: las pruebas contra el Fusion las corre Ruben en su Linux (lnxsrv001) y manda los logs.
+
+## Decisiones de diseño
+- Estados de venta: CREADA, AUTORIZANDO, AUTORIZADA, ABIERTA, DESPACHANDO, COLGADA, COBRANDO, CERRADA, CANCELADA, FALLIDA. Reserva atómica de cara con índice único parcial; idempotencia por `request_id`; `ReleaseToken` = id de venta del POS.
+- Lectura inicial guardada por venta; anomalías con tolerancia 0.01. Sin Fusion conectado no se crean ventas. Reconciliación al conectar y cada minuto (ver README).
+- Acceso: PIN 4–6 dígitos único entre activos (HMAC), clave de terminal en `X-Terminal-Key`, una sesión por terminal, bloqueo por terminal tras 5 fallos, PIN temporal obligatorio de cambiar. Perfiles: Gerente, Asistente, Operario. Operador y terminal salen de la sesión.
+
+## Pendiente
+1. Prueba intermitente: `simuladores/fcc` falló una vez con `make test` y pasó 15 veces seguidas. Investigar con `go test -race -count=20`.
+2. Cierre de turno por operador (efectivo cuadrado contra ventas).
+3. Cancelar autorizaciones sin usar (esperar respuesta de Wayne, pregunta 19).
+4. Probar surtidores reales/simulados en el lazo; ajustar formatos.
+5. Configurar el Fusion de laboratorio: autoservicio, pesos, precios, tanques.
+6. Tarjetas AZUL/CardNET, flota, e-CF DGII, reportes, TG, host, panel, app Android.
+7. Adaptador del Message Router (hoy solo FDC).
