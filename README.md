@@ -16,6 +16,7 @@ Orden: contratos y simulador primero; ver docs/PLAN_CONSTRUCCION.md.
 ## Estado (2 dic 2026)
 - `simuladores/fcc`: simulador del Fusion (FDC) con pruebas.
 - `pos`: conector FDC, máquina de estados, SQLite (WAL, synchronous=FULL), reserva atómica de cara, API HTTP. Pruebas de integración contra el simulador.
+- `pos/internal/fcc`: interfaz `Conector` del Fusion; FDC es un adaptador. `pos/internal/router`: marco y conexión del Message Router (aún no vende).
 - `herramientas/sonda`: sonda de laboratorio (solo lectura).
 
 - `pos/internal/acceso`: usuarios con perfiles (Gerente, Asistente, Operario), PIN, terminales, sesiones y auditoría. Ver docs/PERFILES_Y_ACCESO.md.

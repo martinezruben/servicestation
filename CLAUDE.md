@@ -13,7 +13,7 @@ Dueño: Ruben (Santo Domingo). Idioma de trabajo: **español**. Respuestas corta
 - `docs/ARQUITECTURA_POS.md` (secciones 1–21), `ARQUITECTURA_APP_TERMINAL.md`, `PLAN_CONSTRUCCION.md` (fases), `PREGUNTAS_WAYNE.md` (1–22), `PERFILES_Y_ACCESO.md`.
 - `contratos/openapi.yaml`, `contratos/estados-venta.md`.
 - `simuladores/fcc`: simulador del Fusion (FDC, puerto 4710). `herramientas/sonda`: sonda de laboratorio (solo lectura).
-- `pos/internal/`: `fdc` (cliente), `venta` (estados), `almacen` (SQLite), `servicio` (lógica y reconciliación), `acceso` (usuarios, perfiles, terminales, sesiones).
+- `pos/internal/`: `fdc` (cliente), `venta` (estados), `almacen` (SQLite), `servicio` (lógica y reconciliación), `acceso` (usuarios, perfiles, terminales, sesiones), `fcc` (interfaz neutral `Conector`), `router` (Message Router, solo transporte).
 
 ## Comandos
 - Pruebas: `make test` (usa `-race`). Compilar: `make build` (deja binarios en `bin/`).
@@ -45,4 +45,4 @@ Dueño: Ruben (Santo Domingo). Idioma de trabajo: **español**. Respuestas corta
 4. Probar surtidores reales/simulados en el lazo; ajustar formatos.
 5. Configurar el Fusion de laboratorio: autoservicio, pesos, precios, tanques.
 6. Tarjetas AZUL/CardNET, flota, e-CF DGII, reportes, TG, host, panel, app Android.
-7. Adaptador del Message Router (hoy solo FDC).
+7. Adaptador del Message Router: hecho el marco, la conexión, la suscripción y el ECHO (`pos/internal/router`). Falta traducir respuestas y eventos, y autorizar/limpiar. Antes: correr `bin/sonda -host 192.168.1.20 -modo router` y mandar el log (formato de respuestas, nombre del mensaje de vida, REQ_PUMP_AUTH).
