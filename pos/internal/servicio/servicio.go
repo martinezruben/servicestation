@@ -247,6 +247,12 @@ func (s *Servicio) evento(c fcc.Conector, ev fcc.Evento) {
 			s.alm.Transicion(v.ID, venta.Abierta, "", nil)
 		case "FDC_FUELLING":
 			s.alm.Transicion(v.ID, venta.Despachando, "", nil)
+		case "FDC_READY":
+			if v.Estado == venta.Cancelando {
+				// puede ser que terminó de despachar (llega su transacción) o que la autorización venció:
+				// la reconciliación mira las transacciones antes de decidir
+				s.reconciliar(c)
+			}
 		}
 	case ev.Venta != nil:
 		t := *ev.Venta
@@ -267,6 +273,12 @@ func (s *Servicio) ventaTerminada(c fcc.Conector, t fcc.VentaFCC) {
 	}
 	if v.Estado == venta.Colgada || v.Estado == venta.Cobrando || v.Estado == venta.Cerrada {
 		return // evento repetido
+	}
+	if v.Estado == venta.Cancelada || v.Estado == venta.Fallida {
+		// combustible entregado de una venta que dimos por muerta: no se puede cobrar solo, se deja a revisión
+		s.log.Error("transacción de una venta cancelada o fallida", "venta", v.ID, "estado", v.Estado, "cara", t.Dispositivo, "seq", t.Seq)
+		s.alm.Huerfana(t.Dispositivo, t.Seq, t.Token, t.Monto, t.Volumen, t.Estado)
+		return
 	}
 	campos := map[string]any{"fcc_seq": t.Seq, "manguera": t.Manguera, "monto": t.Monto, "volumen": t.Volumen, "precio": t.Precio}
 	// lectura final y detección de anomalías contra el volumen vendido
@@ -330,6 +342,50 @@ func (s *Servicio) Cobrar(id string) (*almacen.Venta, error) {
 }
 
 func (s *Servicio) Obtener(id string) (*almacen.Venta, error) { return s.alm.Obtener(id) }
+
+// Cancelar anula una venta que aún no despachó.
+//   - CREADA: nunca llegó al Fusion; se cancela.
+//   - AUTORIZADA: pasa a CANCELANDO y la cara sigue retenida. Se intenta anular la autorización en el Fusion;
+//     mientras no haya comando verificado (pregunta 19) queda CANCELANDO hasta que el surtidor vuelva a
+//     reposo sin transacción. Si el cliente despacha igual, la venta sigue su curso y se cobra.
+//   - Ya cancelada o cancelándose: devuelve la venta tal cual (idempotente).
+//   - Cualquier otro estado: ErrEstado.
+func (s *Servicio) Cancelar(id string) (*almacen.Venta, error) {
+	v, err := s.alm.Obtener(id)
+	if err != nil {
+		return nil, err
+	}
+	switch v.Estado {
+	case venta.Cancelada, venta.Cancelando:
+		return v, nil
+	case venta.Creada:
+		if err := s.alm.Transicion(id, venta.Cancelada, "cancelada por el operador antes de autorizar", nil); err != nil {
+			return nil, err
+		}
+		return s.alm.Obtener(id)
+	case venta.Autorizada:
+	default:
+		return nil, ErrEstado
+	}
+	if err := s.alm.Transicion(id, venta.Cancelando, "cancelación pedida por el operador", nil); err != nil {
+		if errors.As(err, new(venta.ErrTransicion)) { // el surtidor abrió justo ahora
+			return nil, ErrEstado
+		}
+		return nil, err
+	}
+	if c, err := s.cliente(); err == nil {
+		switch err := c.Cancelar(v.Cara); {
+		case err == nil:
+			s.alm.Transicion(id, venta.Cancelada, "autorización anulada en el Fusion", nil)
+		case errors.Is(err, fcc.ErrNoImplementado):
+			s.log.Info("el Fusion no tiene comando de cancelación verificado: la cara queda retenida", "venta", id, "cara", v.Cara)
+			s.reconciliar(c) // si el surtidor ya estaba en reposo, se resuelve ahora
+		default:
+			s.log.Warn("no se pudo anular la autorización en el Fusion", "venta", id, "err", err)
+		}
+	}
+	return s.alm.Obtener(id)
+}
 
 func (s *Servicio) Listar(f almacen.Filtro) ([]*almacen.Venta, error) { return s.alm.Listar(f) }
 
@@ -405,7 +461,7 @@ func (s *Servicio) reconciliar(c fcc.Conector) {
 			continue
 		}
 		switch v.Estado {
-		case venta.Autorizando, venta.Autorizada, venta.Abierta, venta.Despachando:
+		case venta.Autorizando, venta.Autorizada, venta.Cancelando, venta.Abierta, venta.Despachando:
 			// la venta terminó mientras no estábamos mirando; se toma el bloqueo para que nadie más la cobre
 			s.ventaTerminada(c, t)
 			if t.Estado == "Payable" {
@@ -439,7 +495,7 @@ func (s *Servicio) reconciliar(c fcc.Conector) {
 			continue
 		}
 		switch v.Estado {
-		case venta.Autorizando, venta.Autorizada, venta.Abierta, venta.Despachando:
+		case venta.Autorizando, venta.Autorizada, venta.Cancelando, venta.Abierta, venta.Despachando:
 			// sin transacción en el Fusion: el surtidor dice qué pasó
 			e := estados[v.Cara]
 			switch e {
