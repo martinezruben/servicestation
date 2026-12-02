@@ -177,3 +177,12 @@ func TestValidaciones(t *testing.T) {
 		t.Fatalf("monto: %v", err)
 	}
 }
+
+func nuevoServicioSinFusion(t *testing.T) (*Servicio, *almacen.Almacen) {
+	alm, err := almacen.Abrir(filepath.Join(t.TempDir(), "pos.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { alm.Cerrar() })
+	return Nuevo(Config{DirFCC: "127.0.0.1:1", App: "POS1", WS: "POS01"}, alm, slog.New(slog.NewTextHandler(io.Discard, nil))), alm
+}
