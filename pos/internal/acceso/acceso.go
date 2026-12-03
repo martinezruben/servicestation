@@ -156,6 +156,9 @@ func Nuevo(db *sql.DB) (*Servicio, error) {
 	if err := migrarUsuarios(db); err != nil {
 		return nil, err
 	}
+	if err := migrarTerminales(db); err != nil {
+		return nil, err
+	}
 	var v string
 	err := db.QueryRow(`SELECT valor FROM config_acceso WHERE clave='secreto_pin'`).Scan(&v)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -635,6 +638,9 @@ func (s *Servicio) crearTerminal(e ejecutor, nombre, tipo, actor string) (*Termi
 
 // CrearTerminal devuelve la clave una sola vez; solo se guarda su hash.
 func (s *Servicio) CrearTerminal(actor *Sesion, nombre, tipo string) (*Terminal, string, error) {
+	if s.ModoBOS {
+		return nil, "", ErrGestionadoBOS
+	}
 	if !actor.Tiene(TerminalesAdministrar) {
 		return nil, "", ErrSinPermiso
 	}
@@ -686,6 +692,9 @@ func (s *Servicio) Terminales(actor *Sesion) ([]Terminal, error) {
 }
 
 func (s *Servicio) ActivarTerminal(actor *Sesion, id string, activa bool) error {
+	if s.ModoBOS {
+		return ErrGestionadoBOS
+	}
 	if !actor.Tiene(TerminalesAdministrar) {
 		return ErrSinPermiso
 	}

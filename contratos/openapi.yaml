@@ -91,13 +91,13 @@ paths:
               type: object
               required: [nombre, tipo]
               properties: {nombre: {type: string}, tipo: {type: string, enum: [pista, caja, panel]}}
-      responses: {'201': {description: 'terminal y clave'}}
+      responses: {'201': {description: 'terminal y clave'}, '403': {description: "Sin permiso, o modo BOS (codigo GESTIONADO_POR_BOS: las terminales se registran en el BOS)"}}
   /v1/terminales/{id}:
     patch:
       summary: "Activar o desactivar una terminal (solo gerente)"
       security: [{sesion: []}]
       parameters: [{name: id, in: path, required: true, schema: {type: string}}]
-      responses: {'204': {description: "OK"}}
+      responses: {'204': {description: "OK"}, '403': {description: "Sin permiso, o modo BOS (codigo GESTIONADO_POR_BOS)"}}
   /v1/terminales/{id}/desbloqueo:
     post:
       summary: "Desbloquear una terminal por PIN errados (gerente y asistente)"

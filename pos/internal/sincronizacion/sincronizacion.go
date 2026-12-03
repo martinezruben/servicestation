@@ -22,10 +22,11 @@ import (
 )
 
 const (
-	claveCursor         = "cursor_ordenes"
-	claveCursorPerfiles = "cursor_perfiles"
-	claveCursorUsuarios = "cursor_usuarios"
-	catalogoPermisos    = 1 // versión de contratos/permisos.md
+	claveCursor           = "cursor_ordenes"
+	claveCursorPerfiles   = "cursor_perfiles"
+	claveCursorUsuarios   = "cursor_usuarios"
+	claveCursorTerminales = "cursor_terminales"
+	catalogoPermisos      = 1 // versión de contratos/permisos.md
 )
 
 // Directorio: lo que el cliente necesita del módulo de acceso para aplicar usuarios y perfiles del BOS.
@@ -33,6 +34,7 @@ type Directorio interface {
 	AplicarDirectorio([]acceso.PerfilBOS, []acceso.UsuarioBOS) (acceso.ResultadoDirectorio, error)
 	CambiosPIN() ([]acceso.CambioPIN, error)
 	AplicarAckPIN([]acceso.AckPIN) error
+	AplicarTerminales([]acceso.TerminalBOS) (acceso.ResultadoTerminales, error)
 }
 
 // Config del cliente. Clave es la clave de la estación (Authorization: Bearer).
@@ -119,6 +121,7 @@ type Solicitud struct {
 	CatalogoPermisos   int                 `json:"catalogo_permisos,omitempty"`
 	CursorPerfiles     string              `json:"cursor_perfiles,omitempty"`
 	CursorUsuarios     string              `json:"cursor_usuarios,omitempty"`
+	CursorTerminales   string              `json:"cursor_terminales,omitempty"`
 	DirectorioRechazos []acceso.RechazoBOS `json:"directorio_rechazos,omitempty"`
 	CambiosPIN         []acceso.CambioPIN  `json:"cambios_pin,omitempty"`
 }
@@ -148,18 +151,20 @@ type Ack struct {
 }
 
 type Respuesta struct {
-	Cursor         string              `json:"cursor"`
-	Ordenes        []OrdenHost         `json:"ordenes"`
-	Cancelar       []string            `json:"cancelar"`
-	Ack            []Ack               `json:"ack"`
-	AckTurnos      []string            `json:"ack_turnos"`
-	Perfiles       []acceso.PerfilBOS  `json:"perfiles"`
-	Usuarios       []acceso.UsuarioBOS `json:"usuarios"`
-	CursorPerfiles string              `json:"cursor_perfiles"`
-	CursorUsuarios string              `json:"cursor_usuarios"`
-	AckPIN         []acceso.AckPIN     `json:"ack_pin"`
-	IntervaloSeg   int                 `json:"intervalo_seg,omitempty"`
-	HoraHost       time.Time           `json:"hora_host"`
+	Cursor           string               `json:"cursor"`
+	Ordenes          []OrdenHost          `json:"ordenes"`
+	Cancelar         []string             `json:"cancelar"`
+	Ack              []Ack                `json:"ack"`
+	AckTurnos        []string             `json:"ack_turnos"`
+	Perfiles         []acceso.PerfilBOS   `json:"perfiles"`
+	Usuarios         []acceso.UsuarioBOS  `json:"usuarios"`
+	CursorPerfiles   string               `json:"cursor_perfiles"`
+	CursorUsuarios   string               `json:"cursor_usuarios"`
+	AckPIN           []acceso.AckPIN      `json:"ack_pin"`
+	Terminales       []acceso.TerminalBOS `json:"terminales"`
+	CursorTerminales string               `json:"cursor_terminales"`
+	IntervaloSeg     int                  `json:"intervalo_seg,omitempty"`
+	HoraHost         time.Time            `json:"hora_host"`
 }
 
 // Ciclo hace una sincronización. Devuelve error si el host no respondió bien; no pierde nada: los resultados
@@ -200,7 +205,7 @@ func (c *Cliente) Ciclo(ctx context.Context) error {
 	for _, t := range ab {
 		sol.TurnosAbiertos = append(sol.TurnosAbiertos, TurnoAbierto{ID: t.ID, Operador: t.Operador, Abierto: t.Abierto, Caras: t.Caras})
 	}
-	var curP, curU string
+	var curP, curU, curT string
 	if c.cfg.Directorio != nil {
 		if curP, err = c.alm.SyncGet(claveCursorPerfiles); err != nil {
 			return err
@@ -208,7 +213,10 @@ func (c *Cliente) Ciclo(ctx context.Context) error {
 		if curU, err = c.alm.SyncGet(claveCursorUsuarios); err != nil {
 			return err
 		}
-		sol.CatalogoPermisos, sol.CursorPerfiles, sol.CursorUsuarios = catalogoPermisos, curP, curU
+		if curT, err = c.alm.SyncGet(claveCursorTerminales); err != nil {
+			return err
+		}
+		sol.CatalogoPermisos, sol.CursorPerfiles, sol.CursorUsuarios, sol.CursorTerminales = catalogoPermisos, curP, curU, curT
 		if sol.CambiosPIN, err = c.cfg.Directorio.CambiosPIN(); err != nil {
 			return err
 		}
@@ -271,6 +279,23 @@ func (c *Cliente) Ciclo(ctx context.Context) error {
 	if c.cfg.Directorio != nil && len(r.AckPIN) > 0 {
 		if err := c.cfg.Directorio.AplicarAckPIN(r.AckPIN); err != nil {
 			return err
+		}
+	}
+	if c.cfg.Directorio != nil && (len(r.Terminales) > 0 || (r.CursorTerminales != "" && r.CursorTerminales != curT)) {
+		res, err := c.cfg.Directorio.AplicarTerminales(r.Terminales)
+		if err != nil {
+			return err
+		}
+		for _, x := range res.Rechazadas {
+			c.log.Error("terminales del BOS: rechazada", "id", x.ID, "motivo", x.Motivo)
+			if len(c.rechazosDir) < 100 {
+				c.rechazosDir[x.ID] = x.Motivo
+			}
+		}
+		if r.CursorTerminales != "" && len(r.CursorTerminales) <= 64 {
+			if err := c.alm.SyncSet(claveCursorTerminales, r.CursorTerminales); err != nil {
+				return err
+			}
 		}
 	}
 	if c.cfg.Directorio != nil && (curP == "" || len(r.Perfiles) > 0 || len(r.Usuarios) > 0 || r.CursorPerfiles != curP || r.CursorUsuarios != curU) {

@@ -2,6 +2,8 @@ package sincronizacion
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"log/slog"
@@ -133,3 +135,29 @@ func TestCambioDePINSeReenvíaHastaElAckPIN(t *testing.T) {
 		t.Fatalf("pin_version %d", v)
 	}
 }
+
+func TestTerminalesBajanDelHostYAvanzaElCursor(t *testing.T) {
+	c, h, acc, alm := montarDirectorio(t)
+	acc.NuevaTerminal("Local", "pista") // terminal previa del POS: se desactiva con las del BOS
+	h.respuesta = Respuesta{CursorPerfiles: "0", CursorUsuarios: "0", CursorTerminales: "1",
+		Terminales: []acceso.TerminalBOS{{ID: "t-1", Nombre: "Pista A", Tipo: "pista", Activa: true, ClaveHash: hashHex("k1"), Version: 1}}}
+	if err := c.Ciclo(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := alm.SyncGet(claveCursorTerminales); v != "1" {
+		t.Fatalf("cursor %q", v)
+	}
+	var n, locales int
+	alm.DB().QueryRow(`SELECT count(*) FROM terminales WHERE id='t-1' AND origen='bos' AND activa=1`).Scan(&n)
+	alm.DB().QueryRow(`SELECT count(*) FROM terminales WHERE origen='local' AND activa=1`).Scan(&locales)
+	if n != 1 || locales != 0 {
+		t.Fatalf("bos=%d locales activas=%d", n, locales)
+	}
+	h.respuesta = Respuesta{CursorPerfiles: "0", CursorUsuarios: "0", CursorTerminales: "1"}
+	c.Ciclo(context.Background())
+	if s := h.recibidas[1]; s.CursorTerminales != "1" {
+		t.Fatalf("cursor enviado: %+v", s)
+	}
+}
+
+func hashHex(x string) string { h := sha256.Sum256([]byte(x)); return hex.EncodeToString(h[:]) }

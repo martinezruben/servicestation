@@ -81,7 +81,7 @@ Un cambio "inmediato" llega, como máximo, un intervalo después de que el host 
 ## Usuarios, roles, terminales y claves (DISEÑO confirmado, implementación por etapas)
 El BOS administra usuarios, roles y PIN; el POS los aplica (`docs/USUARIOS_BOS.md`, `contratos/permisos.md`). Campos nuevos en `/v1/sync`:
 
-**Solicitud**: `"catalogo_permisos": 1`, `"cursor_perfiles": "7"`, `"cursor_usuarios": "42"`, y los cambios de PIN hechos en el POS, hasta el `ack_pin`:
+**Solicitud**: `"catalogo_permisos": 1`, `"cursor_perfiles": "7"`, `"cursor_usuarios": "42"`, `"cursor_terminales": "3"`, y los cambios de PIN hechos en el POS, hasta el `ack_pin`:
 ```json
 "cambios_pin": [{"usuario_id": "u-17", "pin_idx": "<hex>", "base_version": 3}]
 ```
@@ -96,6 +96,10 @@ El BOS administra usuarios, roles y PIN; el POS los aplica (`docs/USUARIOS_BOS.m
    "pin": {"idx": "<hex>", "version": 4, "temporal": true}}
 ],
 "cursor_usuarios": "43",
+"terminales": [
+  {"id": "t-3", "nombre": "Pista 1", "tipo": "pista", "activa": true, "clave_hash": "<sha256 hex de 64>", "version": 2}
+],
+"cursor_terminales": "4",
 "ack_pin": [{"usuario_id": "u-17", "version": 4, "aceptado": true}]
 ```
 - Solo se envían los usuarios que pueden entrar a esa estación; los **permisos son del perfil** (nombres únicos en toda la cadena); el usuario solo trae el nombre de su perfil. El POS guarda un perfil solo si su `version` es mayor que la que tiene (idempotente).
@@ -105,7 +109,8 @@ El BOS administra usuarios, roles y PIN; el POS los aplica (`docs/USUARIOS_BOS.m
 - El POS aplica primero los perfiles y luego los usuarios, y avanza los cursores solo tras aplicarlos. Lo que no pudo aplicar por datos (nombre/PIN repetido, usuario nuevo sin PIN) vuelve al host en `"directorio_rechazos": [{"id","motivo"}]`.
 - **PIN común**: el POS arranca en modo BOS con `-host-secreto-pin-archivo` (obligatorio con `-host-url`, mínimo 16 bytes, solo en memoria) y calcula `HMAC-SHA256(secreto, PIN)` con él; el BOS calcula `pin.idx` igual.
 - **Cambio de PIN en el POS**: sube en `cambios_pin` con `base_version` (la versión del PIN sobre la que se hizo; si el usuario lo cambia otra vez antes del ack se conserva la base original y sube el último PIN) y se reenvía hasta el ack. El BOS contesta en `ack_pin` con `pin_idx` (el recibido): `aceptado: true` y la nueva `version` si `base_version` era la vigente; si no, `aceptado: false` (el BOS gana) y el PIN vigente llega por `usuarios[]`. El POS solo cierra el cambio si `pin_idx` del ack coincide con el PIN guardado. Un PIN del BOS con `pin.version` mayor reemplaza al local y cierra sesiones; con versión igual o menor, no toca el PIN.
-- Simulador: `POST /admin/perfiles` y `POST /admin/usuarios` publican elementos; se entregan por cursor.
+- **Terminales**: el BOS genera la clave, la muestra una sola vez y envía solo `clave_hash` (sha256 en hexadecimal). Se aplican por `id` + `version`; clave rotada o `activa: false` cierran las sesiones de esa terminal. Fallos y bloqueo por intentos son locales y una actualización no los borra. Al primer `cursor_terminales` recibido se **desactivan las terminales locales** previas (el host debe contestar siempre `cursor_terminales`). `tipo` ∈ pista|caja|panel; las inválidas o con clave repetida vuelven en `directorio_rechazos`.
+- Simulador: `POST /admin/perfiles` y `POST /admin/usuarios` y `POST /admin/terminales` publican elementos; se entregan por cursor.
 - `ack_pin.aceptado: false` (la versión base ya no es vigente, o el PIN lo usa otro usuario): el POS descarta su cambio o pide uno nuevo.
 - Todo es idempotente por `id` + `version`.
 

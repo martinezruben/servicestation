@@ -45,8 +45,8 @@ type host struct {
 	ordenTurnos []string
 	abiertos    json.RawMessage
 	// directorio de usuarios del BOS simulado: perfiles y usuarios con número de secuencia (cursor)
-	perfiles, usuarios []item
-	rechazosDir        json.RawMessage
+	perfiles, usuarios, terminales []item
+	rechazosDir                    json.RawMessage
 }
 
 type item struct {
@@ -87,6 +87,7 @@ func (h *host) sync(w http.ResponseWriter, r *http.Request) {
 		CatalogoPermisos int               `json:"catalogo_permisos"`
 		CursorPerfiles   string            `json:"cursor_perfiles"`
 		CursorUsuarios   string            `json:"cursor_usuarios"`
+		CursorTerminales string            `json:"cursor_terminales"`
 		Rechazos         json.RawMessage   `json:"directorio_rechazos"`
 		CambiosPIN       []struct {
 			UsuarioID   string `json:"usuario_id"`
@@ -145,6 +146,7 @@ func (h *host) sync(w http.ResponseWriter, r *http.Request) {
 		resp["ack_pin"] = acks
 		resp["perfiles"], resp["cursor_perfiles"] = desde(h.perfiles, s.CursorPerfiles)
 		resp["usuarios"], resp["cursor_usuarios"] = desde(h.usuarios, s.CursorUsuarios)
+		resp["terminales"], resp["cursor_terminales"] = desde(h.terminales, s.CursorTerminales)
 		if len(s.Rechazos) > 2 {
 			h.rechazosDir = s.Rechazos
 		}
@@ -186,16 +188,20 @@ func (h *host) admin(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/admin/cancelar/"):
 		h.cancelar = append(h.cancelar, strings.TrimPrefix(r.URL.Path, "/admin/cancelar/"))
 		fmt.Fprintln(w, "ok")
-	case r.Method == http.MethodPost && (r.URL.Path == "/admin/perfiles" || r.URL.Path == "/admin/usuarios"):
+	case r.Method == http.MethodPost && (r.URL.Path == "/admin/perfiles" || r.URL.Path == "/admin/usuarios" || r.URL.Path == "/admin/terminales"):
 		// publica un perfil ({nombre,permisos,version}) o un usuario ({id,nombre,perfil,activo,version,pin}) del BOS simulado
 		var raw json.RawMessage
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&raw); err != nil || len(raw) < 2 {
 			http.Error(w, "json", 400)
 			return
 		}
-		if r.URL.Path == "/admin/perfiles" {
+		switch r.URL.Path {
+		case "/admin/perfiles":
 			h.perfiles = append(h.perfiles, item{len(h.perfiles) + 1, raw})
-		} else {
+		case "/admin/terminales":
+			// {id,nombre,tipo,activa,clave_hash,version}: el BOS real genera la clave y envía solo su hash
+			h.terminales = append(h.terminales, item{len(h.terminales) + 1, raw})
+		default:
 			h.usuarios = append(h.usuarios, item{len(h.usuarios) + 1, raw})
 		}
 		fmt.Fprintln(w, "ok")
