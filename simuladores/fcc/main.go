@@ -279,15 +279,27 @@ func (f *fcc) manejar(s *sesion, m *mensaje) {
 		s.enviar(resp(m, "Success", "        <VolumeUnit>Gallons</VolumeUnit>\n        <CurrencyCode>USD</CurrencyCode>\n        <LevelUnit>inch</LevelUnit>\n        <TemperatureUnit>Far</TemperatureUnit>\n        <CountryCode>0001</CountryCode>\n        <ErrorCode>ERRCD_OK</ErrorCode>\n"))
 	case "GetProductTable":
 		s.enviar(resp(m, "Success", "        <FuelProducts>\n            <Product ProductNo=\"3\" ProductName=\"Gasolina Excellium\" />\n            <Product ProductNo=\"6\" ProductName=\"Gasolina Regular\" />\n            <Product ProductNo=\"7\" ProductName=\"Diesel Regular\" />\n            <Product ProductNo=\"8\" ProductName=\"Diesel Excellium\" />\n            <Product ProductNo=\"9\" ProductName=\"Gasolina Racing X\" />\n        </FuelProducts>\n        <ErrorCode>ERRCD_OK</ErrorCode>\n"))
-	case "GetFuelPrices": // SIN VERIFICAR: nombre y forma
+	case "GetFuelPrices":
+		// Verificado en el Fusion real (sonda, 3 dic 2026): este mensaje NO existe, responde FormatError sin cuerpo.
+		s.enviar(resp(m, "FormatError", ""))
+	case "GetDSPConfiguration":
+		// Formato copiado de la respuesta real del Fusion (sonda): un DSP por surtidor con sus productos y precios
+		// por modo, y dentro el FP con sus mangueras. Los precios son los de f.precios.
+		nombres := map[int]string{3: "Gasolina Excellium", 6: "Gasolina Regular", 8: "Diesel Excellium"}
 		var b strings.Builder
-		b.WriteString("        <FuelPrices>\n")
 		f.mu.Lock()
-		for _, p := range productosConocidos {
-			fmt.Fprintf(&b, "            <Price ProductNo=\"%d\" UnitPrice=\"%.3f\" />\n", p, f.precios[p])
+		for i := range f.surt {
+			fmt.Fprintf(&b, "        <DeviceClass Type=\"DSP\" DeviceID=\"%d\">\n", i+1)
+			for _, p := range f.prodNozzle {
+				fmt.Fprintf(&b, "            <Product ProductNo=\"%d\" ProductName=\"%s\" ProductColour=\"FF0000\">\n                <FuelPrice ModeNo=\"1\">%g</FuelPrice>\n            </Product>\n", p, nombres[p], f.precios[p])
+			}
+			fmt.Fprintf(&b, "            <DeviceClass Type=\"FP\" DeviceID=\"%d\" PumpNo=\"%d\">\n", i+1, i+1)
+			for n, p := range f.prodNozzle {
+				fmt.Fprintf(&b, "                <Nozzle NozzleNo=\"%d\">\n                    <ProductID ProductNo=\"%d\" TankNo1=\"0\" />\n                </Nozzle>\n", n+1, p)
+			}
+			b.WriteString("                <ErrorCode>ERRCD_OK</ErrorCode>\n            </DeviceClass>\n            <ErrorCode>ERRCD_OK</ErrorCode>\n        </DeviceClass>\n")
 		}
 		f.mu.Unlock()
-		b.WriteString("        </FuelPrices>\n        <ErrorCode>ERRCD_OK</ErrorCode>\n")
 		s.enviar(resp(m, "Success", b.String()))
 	case "ChangeFuelPrice": // SIN VERIFICAR: nombre y forma. Todo o nada.
 		nuevos := map[int]float64{}

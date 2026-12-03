@@ -24,7 +24,7 @@ import (
 
 var logf *os.File
 var respuestas = make(chan string, 64)
-var version = "sonda v6"
+var version = "sonda v7"
 
 func log(format string, a ...any) {
 	line := fmt.Sprintf("%s ", time.Now().Format("15:04:05.000")) + fmt.Sprintf(format, a...)
@@ -131,35 +131,76 @@ func fdcLogOn(app, ws, id, ver string, xsd bool) string {
 		app, ws, id, attrs, time.Now().Format("2006-01-02T15:04:05"), ver)
 }
 
-// pruebaPrecio envía ChangeFuelPrice con "prod=precio[,prod=precio]", lee GetFuelPrices
-// y restaura con los valores de "restaurar". No se llama sin -escribir-precio.
+// pruebaPrecio prueba formas de ChangeFuelPrice, que NO están verificadas. Los precios se leen con
+// GetDSPConfiguration (GetFuelPrices no existe en el Fusion). Con XSD estricto, una forma equivocada responde
+// FormatError sin efecto. Se prueba cada variante hasta que una cambie el precio; entonces se restaura.
+// "escribir"/"restaurar": "prod=precio". No se llama sin -escribir-precio.
 func pruebaPrecio(c net.Conn, app, ws, escribir, restaurar string) {
-	cuerpo := func(lista string) string {
-		var b strings.Builder
-		b.WriteString("<FuelPrices>")
-		for _, par := range strings.Split(lista, ",") {
-			kv := strings.SplitN(strings.TrimSpace(par), "=", 2)
-			if len(kv) == 2 {
-				fmt.Fprintf(&b, `<Price ProductNo="%s" UnitPrice="%s"/>`, kv[0], kv[1])
-			}
-		}
-		b.WriteString("</FuelPrices>")
-		return b.String()
+	kv := strings.SplitN(strings.TrimSpace(escribir), "=", 2)
+	if len(kv) != 2 {
+		log("-escribir-precio debe ser prod=precio")
+		return
 	}
-	paso := func(tipo, cu, id string) {
+	prod, nuevo := kv[0], kv[1]
+	restPrecio := ""
+	if r := strings.SplitN(strings.TrimSpace(restaurar), "=", 2); len(r) == 2 && r[0] == prod {
+		restPrecio = r[1]
+	}
+	if restPrecio == "" {
+		log("ABORTO: falta -restaurar %s=<precio actual>; no se escribe sin poder restaurar", prod)
+		return
+	}
+	variantes := func(precio string) []struct{ nombre, tipo, cuerpo string } {
+		dsp := func(id string) string {
+			return fmt.Sprintf(`<DeviceClass Type="DSP" DeviceID="%s"><Product ProductNo="%s"><FuelPrice ModeNo="1">%s</FuelPrice></Product></DeviceClass>`, id, prod, precio)
+		}
+		return []struct{ nombre, tipo, cuerpo string }{
+			{"A ChangeFuelPrice/FuelPrices", "ChangeFuelPrice", fmt.Sprintf(`<FuelPrices><Price ProductNo="%s" UnitPrice="%s"/></FuelPrices>`, prod, precio)},
+			{"B ChangeFuelPrice/DSP", "ChangeFuelPrice", dsp("1")},
+			{"C ChangeFuelPrice/Product", "ChangeFuelPrice", fmt.Sprintf(`<Product ProductNo="%s"><FuelPrice ModeNo="1">%s</FuelPrice></Product>`, prod, precio)},
+			{"D ChangeProductPrice/DSP", "ChangeProductPrice", dsp("1")},
+			{"E ChangeProductPrice/Product", "ChangeProductPrice", fmt.Sprintf(`<Product ProductNo="%s"><FuelPrice ModeNo="1">%s</FuelPrice></Product>`, prod, precio)},
+		}
+	}
+	n := 0
+	paso := func(tipo, cu string) {
+		n++
 		log(">> %s (ESCRITURA DE LABORATORIO)", tipo)
-		fdcEnviar(c, fdcSolicitud(tipo, app, ws, id, cu))
+		fdcEnviar(c, fdcSolicitud(tipo, app, ws, fmt.Sprintf("P%04d", n), cu))
 		time.Sleep(1500 * time.Millisecond)
 	}
-	paso("GetFuelPrices", "", "P0001")
-	paso("ChangeFuelPrice", cuerpo(escribir), "P0002")
-	paso("GetFuelPrices", "", "P0003")
-	if restaurar != "" {
-		paso("ChangeFuelPrice", cuerpo(restaurar), "P0004")
-		paso("GetFuelPrices", "", "P0005")
-	} else {
-		log("AVISO: sin -restaurar; el precio de prueba queda en el Fusion")
+	leer := func() string {
+		for len(respuestas) > 0 {
+			<-respuestas
+		}
+		paso("GetDSPConfiguration", "")
+		select {
+		case r := <-respuestas:
+			return r
+		case <-time.After(2 * time.Second):
+			return ""
+		}
 	}
+	tiene := func(r, precio string) bool {
+		return strings.Contains(r, fmt.Sprintf(`<Product ProductNo="%s"`, prod)) && strings.Contains(r, ">"+precio+"</FuelPrice>")
+	}
+	leer()
+	for i, v := range variantes(nuevo) {
+		log("--- variante %s ---", v.nombre)
+		paso(v.tipo, v.cuerpo)
+		if tiene(leer(), nuevo) {
+			log("RESULTADO: la variante %s CAMBIÓ el precio del producto %s a %s", v.nombre, prod, nuevo)
+			r := variantes(restPrecio)[i]
+			paso(r.tipo, r.cuerpo)
+			if tiene(leer(), restPrecio) {
+				log("restaurado a %s", restPrecio)
+			} else {
+				log("AVISO: no se pudo confirmar la restauración; revisar el precio del producto %s", prod)
+			}
+			return
+		}
+	}
+	log("RESULTADO: ninguna variante cambió el precio; el formato de escritura sigue sin conocerse")
 }
 
 func fdc(host string, puerto int, app, ws string, escuchar int, ifver, escribir, restaurar string) {
@@ -239,7 +280,6 @@ func fdc(host string, puerto int, app, ws string, escuchar int, ifver, escribir,
 		{"GetAvailableFuelSaleTrxs", `<DeviceClass Type="FP" DeviceID="*"/>`},
 		{"GetTotals", `<DeviceClass Type="FP" DeviceID="*" NozzleNo="*"/>`},
 		// Lecturas para verificar formatos que el POS asume (solo lectura)
-		{"GetFuelPrices", ``},
 		{"GetFuelSaleTrxDetails", `<DeviceClass Type="FP" DeviceID="1"/><TransactionSeqNo>*</TransactionSeqNo>`},
 		{"GetFuelSaleTrxDetails", `<DeviceClass Type="FP" DeviceID="1"/><TransactionSeqNo>1</TransactionSeqNo>`},
 	}
