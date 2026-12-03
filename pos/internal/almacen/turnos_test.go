@@ -24,6 +24,9 @@ func TestMigraBaseSinTurnos(t *testing.T) {
 		t.Fatalf("migración: %v", err)
 	}
 	defer a.Cerrar()
+	if _, err := a.AbrirTurno("u1", "t", []int{2}); err != nil {
+		t.Fatal(err)
+	}
 	if _, _, err := a.Crear(&Venta{ID: "y", RequestID: "ry", Cara: 2, Producto: 3, FormaPago: "efectivo", MontoPedido: 5, Token: "y", Operador: "u1"}); err != nil {
 		t.Fatal(err)
 	}

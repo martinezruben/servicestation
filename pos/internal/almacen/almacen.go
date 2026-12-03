@@ -180,11 +180,11 @@ func (a *Almacen) Crear(v *Venta) (*Venta, bool, error) {
 	n := ahora()
 	turno := ""
 	if v.Operador != "" {
-		t, err := a.TurnoDe(v.Operador, v.Terminal)
-		if err != nil {
+		if t, err := a.TurnoAbierto(v.Operador); err == nil {
+			turno = t.ID
+		} else if !errors.Is(err, ErrSinTurno) {
 			return nil, false, err
 		}
-		turno = t.ID
 	}
 	_, err := a.db.Exec(`INSERT INTO ventas(id,request_id,cara,producto,forma_pago,monto_pedido,estado,token,operador,terminal,turno_id,creada,actualizada) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		v.ID, v.RequestID, v.Cara, v.Producto, v.FormaPago, v.MontoPedido, string(venta.Creada), v.Token, v.Operador, v.Terminal, turno, n, n)

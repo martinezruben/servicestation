@@ -56,8 +56,12 @@ func fallo(w http.ResponseWriter, err error) {
 	case errors.Is(err, acceso.ErrPINEnUso), errors.Is(err, acceso.ErrNombreEnUso), errors.Is(err, acceso.ErrAutoModificacion),
 		errors.Is(err, almacen.ErrCaraOcupada), errors.Is(err, servicio.ErrEstado), errors.As(err, &et):
 		code = http.StatusConflict
-	case errors.Is(err, servicio.ErrOrdenEstado), errors.Is(err, almacen.ErrTransicionOrden), errors.Is(err, almacen.ErrTurnoPendiente), errors.Is(err, almacen.ErrTurnoCerrado):
+	case errors.Is(err, servicio.ErrOrdenEstado), errors.Is(err, almacen.ErrTransicionOrden), errors.Is(err, almacen.ErrTurnoPendiente), errors.Is(err, almacen.ErrTurnoCerrado),
+		errors.Is(err, almacen.ErrTurnoRequerido), errors.Is(err, almacen.ErrTurnoAbierto), errors.Is(err, almacen.ErrCaraNoAsignada),
+		errors.Is(err, almacen.ErrCaraEnOtroTurno), errors.Is(err, almacen.ErrCaraConVentas):
 		code = http.StatusConflict
+	case errors.Is(err, almacen.ErrCarasInvalidas):
+		code = http.StatusBadRequest
 	case errors.Is(err, servicio.ErrFCCDesconectado):
 		code = http.StatusServiceUnavailable
 	}
@@ -415,7 +419,7 @@ func nuevaAPI(svc *servicio.Servicio, acc *acceso.Servicio) http.Handler {
 			return
 		}
 		v, err := svc.CrearVenta(servicio.Pedido{RequestID: p.RequestID, Cara: p.Cara, Producto: p.Producto, FormaPago: p.FormaPago, Monto: p.Monto,
-			Operador: ses.Usuario.ID, Terminal: ses.TerminalID})
+			Operador: ses.Usuario.ID, Terminal: ses.TerminalID, ExigirTurno: true})
 		if err != nil {
 			fallo(w, err)
 			return
@@ -467,6 +471,34 @@ func nuevaAPI(svc *servicio.Servicio, acc *acceso.Servicio) http.Handler {
 	}))
 	mux.HandleFunc("GET /v1/turnos/actual", a.protegido("", false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
 		t, err := svc.TurnoActual(ses.Usuario.ID)
+		if err != nil {
+			fallo(w, err)
+			return
+		}
+		responder(w, 200, t)
+	}))
+	mux.HandleFunc("POST /v1/turnos", a.protegido(acceso.VentaCrear, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		var p struct {
+			Caras []int `json:"caras"`
+		}
+		if !leerJSON(w, r, &p) {
+			return
+		}
+		t, err := svc.AbrirTurno(ses.Usuario.ID, ses.TerminalID, p.Caras)
+		if err != nil {
+			fallo(w, err)
+			return
+		}
+		responder(w, 201, t)
+	}))
+	mux.HandleFunc("PUT /v1/turnos/actual/caras", a.protegido(acceso.VentaCrear, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		var p struct {
+			Caras []int `json:"caras"`
+		}
+		if !leerJSON(w, r, &p) {
+			return
+		}
+		t, err := svc.CambiarCaras(ses.Usuario.ID, p.Caras)
 		if err != nil {
 			fallo(w, err)
 			return

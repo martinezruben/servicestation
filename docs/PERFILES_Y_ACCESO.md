@@ -13,7 +13,7 @@
 | Crear / editar / desactivar usuarios | no | no | sí |
 | Ver terminales y desbloquearlas | no | sí | sí |
 | Registrar / desactivar terminales | no | no | sí |
-| Cerrar su propio turno | sí | sí | sí |
+| Abrir su turno (con sus surtidores) y cerrarlo | sí | sí | sí |
 | Reporte de turnos de todos | no | sí | sí |
 | Reportes completos, precios, configuración | no | no | sí |
 

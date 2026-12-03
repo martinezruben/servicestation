@@ -182,6 +182,8 @@ type Pedido struct {
 	Monto     float64
 	Operador  string
 	Terminal  string
+	// ExigirTurno: la venta solo se permite con turno abierto y la cara asignada a él (la API lo activa).
+	ExigirTurno bool
 }
 
 func nuevoID() string {
@@ -206,6 +208,11 @@ func (s *Servicio) CrearVenta(p Pedido) (*almacen.Venta, error) {
 	// idempotencia: si ya existe, se devuelve tal cual aunque el Fusion esté caído
 	if ex, err := s.alm.PorRequest(p.RequestID); err == nil {
 		return ex, nil
+	}
+	if p.ExigirTurno {
+		if err := s.alm.PuedeVender(p.Operador, p.Cara); err != nil {
+			return nil, err
+		}
 	}
 	c, err := s.cliente()
 	if err != nil {
@@ -544,4 +551,14 @@ func (s *Servicio) CerrarTurno(operador string, efectivoContado float64) (*almac
 
 func (s *Servicio) Turnos(operador string, limite int) ([]*almacen.Turno, error) {
 	return s.alm.Turnos(operador, limite)
+}
+
+// AbrirTurno abre el turno del operador con los surtidores que atiende.
+func (s *Servicio) AbrirTurno(operador, terminal string, caras []int) (*almacen.Turno, error) {
+	return s.alm.AbrirTurno(operador, terminal, caras)
+}
+
+// CambiarCaras cambia los surtidores del turno abierto.
+func (s *Servicio) CambiarCaras(operador string, caras []int) (*almacen.Turno, error) {
+	return s.alm.CambiarCaras(operador, caras)
 }

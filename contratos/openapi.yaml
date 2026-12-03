@@ -194,10 +194,23 @@ paths:
         '404': {description: "No existe o es de otro operario"}
         '409': {description: "La venta no está en un estado cobrable"}
         '503': {description: "Fusion sin conexión"}
+  /v1/turnos/actual/caras:
+    put:
+      summary: "Cambiar los surtidores del turno propio (permiso venta.crear)"
+      description: "Reemplaza la lista. 409 si una cara ya está en el turno abierto de otro operador o si se quita una con ventas sin terminar."
+      security: [{sesion: []}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, required: [caras], properties: {caras: {type: array, minItems: 1, items: {type: integer, minimum: 1, maximum: 99}}}}}}
+      responses:
+        '200': {description: "Turno", content: {application/json: {schema: {$ref: '#/components/schemas/Turno'}}}}
+        '400': {description: "Caras inválidas"}
+        '404': {description: "Sin turno abierto"}
+        '409': {description: "Cara de otro turno o con ventas sin terminar"}
   /v1/turnos/actual:
     get:
       summary: "Turno abierto del usuario con el cuadre en vivo"
-      description: "El turno se abre solo con la primera venta del operador. 404 si no tiene uno abierto."
+      description: "404 si no tiene turno abierto (se abre con POST /v1/turnos)."
       security: [{sesion: []}]
       responses:
         '200': {description: "Turno", content: {application/json: {schema: {$ref: '#/components/schemas/Turno'}}}}
@@ -225,6 +238,19 @@ paths:
         '404': {description: "Sin turno abierto"}
         '409': {description: "Hay ventas sin terminar"}
   /v1/turnos:
+    post:
+      summary: "Abrir el turno propio indicando los surtidores que atiende (permiso venta.crear)"
+      description: |
+        Obligatorio para vender: `POST /v1/ventas` responde 409 sin turno abierto o con una cara que no esté en él.
+        Una cara no puede estar a la vez en los turnos abiertos de dos operadores.
+      security: [{sesion: []}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, required: [caras], properties: {caras: {type: array, minItems: 1, items: {type: integer, minimum: 1, maximum: 99}}}}}}
+      responses:
+        '201': {description: "Turno ABIERTO", content: {application/json: {schema: {$ref: '#/components/schemas/Turno'}}}}
+        '400': {description: "Caras inválidas"}
+        '409': {description: "Ya tiene un turno abierto, o una cara está en el turno de otro operador"}
     get:
       summary: "Turnos recientes, el más nuevo primero (permiso reportes.turno)"
       security: [{sesion: []}]
@@ -361,6 +387,8 @@ components:
         estado: {type: string, enum: [ABIERTO, CERRADO]}
         abierto: {type: string, format: date-time}
         cerrado: {type: string, format: date-time}
+        caras: {type: array, items: {type: integer}, description: "Surtidores que atiende en el turno"}
+        por_cara: {type: object, additionalProperties: {type: number}, description: "Total de ventas CERRADA por cara (incluye caras que ya dejó)"}
         ventas: {type: integer, description: "Ventas CERRADA del turno"}
         canceladas: {type: integer, description: "Ventas CANCELADA o FALLIDA"}
         total: {type: number}
