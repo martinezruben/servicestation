@@ -24,7 +24,7 @@ import (
 
 var logf *os.File
 var respuestas = make(chan string, 64)
-var version = "sonda v7"
+var version = "sonda v8"
 
 func log(format string, a ...any) {
 	line := fmt.Sprintf("%s ", time.Now().Format("15:04:05.000")) + fmt.Sprintf(format, a...)
@@ -151,15 +151,16 @@ func pruebaPrecio(c net.Conn, app, ws, escribir, restaurar string) {
 		return
 	}
 	variantes := func(precio string) []struct{ nombre, tipo, cuerpo string } {
-		dsp := func(id string) string {
-			return fmt.Sprintf(`<DeviceClass Type="DSP" DeviceID="%s"><Product ProductNo="%s"><FuelPrice ModeNo="1">%s</FuelPrice></Product></DeviceClass>`, id, prod, precio)
+
+		spec := func(efectiva string) string {
+			return fmt.Sprintf(`<Product ProductNo="%s"><FuelMode ModeNo="1"><PriceNew>%s</PriceNew>%s</FuelMode></Product>`, prod, precio, efectiva)
 		}
+		// Formas según IFSF Part 3-27 §14.12 (ChangeFuelPrice: Product/FuelMode/PriceNew + EffectiveDateTime).
+		// Las 5 formas anteriores (FuelPrices/Price, DSP/Product/FuelPrice...) dieron ValidationError/FormatError en el laboratorio.
 		return []struct{ nombre, tipo, cuerpo string }{
-			{"A ChangeFuelPrice/FuelPrices", "ChangeFuelPrice", fmt.Sprintf(`<FuelPrices><Price ProductNo="%s" UnitPrice="%s"/></FuelPrices>`, prod, precio)},
-			{"B ChangeFuelPrice/DSP", "ChangeFuelPrice", dsp("1")},
-			{"C ChangeFuelPrice/Product", "ChangeFuelPrice", fmt.Sprintf(`<Product ProductNo="%s"><FuelPrice ModeNo="1">%s</FuelPrice></Product>`, prod, precio)},
-			{"D ChangeProductPrice/DSP", "ChangeProductPrice", dsp("1")},
-			{"E ChangeProductPrice/Product", "ChangeProductPrice", fmt.Sprintf(`<Product ProductNo="%s"><FuelPrice ModeNo="1">%s</FuelPrice></Product>`, prod, precio)},
+			{"F1 IFSF, EffectiveDateTime vacío", "ChangeFuelPrice", spec(`<EffectiveDateTime></EffectiveDateTime>`)},
+			{"F2 IFSF, sin EffectiveDateTime", "ChangeFuelPrice", spec(``)},
+			{"F3 IFSF, EffectiveDateTime ahora", "ChangeFuelPrice", spec(`<EffectiveDateTime>` + time.Now().Format("2006-01-02T15:04:05") + `</EffectiveDateTime>`)},
 		}
 	}
 	n := 0

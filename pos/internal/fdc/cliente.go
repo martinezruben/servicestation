@@ -387,21 +387,30 @@ func (c *Cliente) Estados() (map[int]string, error) {
 	return out, nil
 }
 
-// CambiarPrecios envía ChangeFuelPrice con todos los productos juntos.
-// SIN VERIFICAR contra el Fusion de Wayne (nombre y forma del mensaje siguen mi lectura del estándar IFSF).
+// CambiarPrecios envía ChangeFuelPrice con la forma del estándar IFSF Part 3-27 §14.12:
+//
+//	<Product ProductNo="3"><FuelMode ModeNo="1"><PriceNew>1.039</PriceNew><EffectiveDateTime></EffectiveDateTime></FuelMode></Product>
+//
+// EffectiveDateTime vacío = cambio inmediato (el Fusion ejecuta enseguida; el POS guarda su propio calendario y
+// por eso nunca usa la programación del Fusion). El ejemplo del estándar trae UN producto por petición, así que se
+// manda una petición por producto, en orden: si una falla, las anteriores ya quedaron aplicadas; el servicio lo
+// detecta porque siempre lee los precios después (Precios) y reintenta la orden completa, que es idempotente.
+// Modo de precio 1 (el único del laboratorio). La forma exacta que acepta el Fusion de Wayne AÚN NO está verificada:
+// sus XSD son estrictos y el laboratorio rechazó con ValidationError otras formas (ver CLAUDE.md).
 func (c *Cliente) CambiarPrecios(precios map[int]float64) error {
 	prods := make([]int, 0, len(precios))
 	for p := range precios {
 		prods = append(prods, p)
 	}
 	sort.Ints(prods)
-	var b strings.Builder
-	b.WriteString("<FuelPrices>")
 	for _, p := range prods {
-		fmt.Fprintf(&b, `<Price ProductNo="%d" UnitPrice="%.3f"/>`, p, precios[p])
+		cuerpo := fmt.Sprintf(`<Product ProductNo="%d"><FuelMode ModeNo="1"><PriceNew>%s</PriceNew><EffectiveDateTime></EffectiveDateTime></FuelMode></Product>`,
+			p, strconv.FormatFloat(precios[p], 'f', -1, 64))
+		if err := c.orden("ChangeFuelPrice", cuerpo); err != nil {
+			return err
+		}
 	}
-	b.WriteString("</FuelPrices>")
-	return c.orden("ChangeFuelPrice", b.String())
+	return nil
 }
 
 type xmlDSP struct {
