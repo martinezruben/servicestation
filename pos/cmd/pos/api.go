@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/csv"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"strconv"
@@ -470,6 +472,38 @@ func nuevaAPI(svc *servicio.Servicio, acc *acceso.Servicio, opts ...opcionAPI) h
 		}
 		responder(w, 200, out)
 	}))
+	// Reporte de ventas cobradas (CERRADA) por rango de fechas locales y agrupación; json o csv.
+	mux.HandleFunc("GET /v1/reportes/ventas", a.protegido(acceso.ReportesTodos, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		q := r.URL.Query()
+		hoy := time.Now().In(time.FixedZone("RD", -4*3600)).Format("2006-01-02")
+		desde, hasta := q.Get("desde"), q.Get("hasta")
+		if desde == "" {
+			desde = hoy
+		}
+		if hasta == "" {
+			hasta = desde
+		}
+		agrupar := q.Get("agrupar")
+		if agrupar == "" {
+			agrupar = "combustible"
+		}
+		nombres := map[string]string{}
+		if us, err := acc.Usuarios(ses); err == nil {
+			for _, u := range us {
+				nombres[u.ID] = u.Nombre
+			}
+		}
+		rep, err := svc.ReporteVentas(desde, hasta, agrupar, func(id string) string { return nombres[id] })
+		if err != nil {
+			fallo(w, err)
+			return
+		}
+		if q.Get("formato") == "csv" {
+			escribirCSV(w, rep)
+			return
+		}
+		responder(w, 200, rep)
+	}))
 	mux.HandleFunc("GET /v1/ventas/ultima", a.protegido("", false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
 		vs, err := svc.Listar(almacen.Filtro{Operador: ses.Usuario.ID, Limite: 1}) // la última del propio usuario
 		if err != nil {
@@ -722,4 +756,29 @@ func nuevaAPI(svc *servicio.Servicio, acc *acceso.Servicio, opts ...opcionAPI) h
 		responder(w, 200, map[string]any{"turnos": ts})
 	}))
 	return mux
+}
+
+// celdaCSV neutraliza fórmulas: Excel y Calc ejecutan lo que empieza por = + - @ en una celda de texto.
+func celdaCSV(t string) string {
+	if t != "" && strings.ContainsRune("=+-@\t\r", rune(t[0])) {
+		return "'" + t
+	}
+	return t
+}
+
+func escribirCSV(w http.ResponseWriter, rep *servicio.Reporte) {
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="ventas-%s-%s-a-%s.csv"`, rep.Agrupar, rep.Desde, rep.Hasta))
+	w.Header().Set("Cache-Control", "no-store")
+	w.Write([]byte("\xef\xbb\xbf")) // BOM: Excel lee bien los acentos
+	c := csv.NewWriter(w)
+	c.Write([]string{rep.Agrupar, "ventas", "galones", "monto_rd"})
+	fila := func(f servicio.FilaReporte) {
+		c.Write([]string{celdaCSV(f.Nombre), strconv.Itoa(f.Ventas), strconv.FormatFloat(f.Volumen, 'f', 3, 64), strconv.FormatFloat(f.Monto, 'f', 2, 64)})
+	}
+	for _, f := range rep.Filas {
+		fila(f)
+	}
+	fila(rep.Total)
+	c.Flush()
 }

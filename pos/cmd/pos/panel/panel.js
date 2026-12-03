@@ -167,6 +167,7 @@ const VISTAS = [
   { id: 'ventas', ico: '☰', titulo: 'Ventas', ver: () => true, f: vistaVentas },
   { id: 'turnos', ico: '◔', titulo: 'Turnos', ver: () => true, f: vistaTurnos },
   { id: 'precios', ico: '$', titulo: 'Precios', ver: () => true, f: vistaPrecios },
+  { id: 'reportes', ico: '▤', titulo: 'Reportes', ver: () => tiene('reportes.todos'), f: vistaReportes },
   { id: 'lecturas', ico: '⛽', titulo: 'Lecturas', ver: () => tiene('reportes.turno'), f: vistaLecturas },
   { id: 'sync', ico: '⇄', titulo: 'Sync', ver: () => tiene('reportes.turno'), f: vistaSync },
   { id: 'config', ico: '⚙', titulo: 'Config', ver: () => tiene('config.editar'), f: vistaConfig },
@@ -576,4 +577,43 @@ function vistaConfig(main) {
   }
   main.append(h('p', null, h('button', { class: 'btn', type: 'button', onclick: cargar }, 'Releer')));
   cargar();
+}
+
+// ---------- reportes de ventas ----------
+const AGRUPAR = [['combustible', 'Combustible'], ['cara', 'Cara'], ['pago', 'Método de pago'], ['operador', 'Operador'], ['turno', 'Turno'], ['dia', 'Día']];
+const hoyLocal = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Santo_Domingo' }); // YYYY-MM-DD
+function vistaReportes(main) {
+  const desde = h('input', { type: 'date', value: hoyLocal() }); const hasta = h('input', { type: 'date', value: hoyLocal() });
+  const agrupar = h('select', null, AGRUPAR.map(([v, t]) => h('option', { value: v }, t)));
+  const zona = h('div', { class: 'imprimible' }); const aviso = h('div');
+  const consulta = fmt => '/reportes/ventas?' + new URLSearchParams({ desde: desde.value, hasta: hasta.value, agrupar: agrupar.value, ...(fmt ? { formato: fmt } : {}) });
+  async function generar() {
+    aviso.replaceChildren();
+    const r = await api('GET', consulta());
+    if (!r.ok) { zona.replaceChildren(banda('error-banda', msgError(r))); return; }
+    const d = r.data;
+    zona.replaceChildren(
+      h('h2', null, 'Ventas por ' + AGRUPAR.find(a => a[0] === d.agrupar)[1].toLowerCase() + ' · ' + (d.desde === d.hasta ? d.desde : d.desde + ' a ' + d.hasta)),
+      d.filas.length ? h('div', { class: 'tabla-caja' }, h('table', null,
+        h('thead', null, h('tr', null, h('th', null, AGRUPAR.find(a => a[0] === d.agrupar)[1]), h('th', { class: 'num' }, 'Ventas'), h('th', { class: 'num' }, 'Galones'), h('th', { class: 'num' }, 'Monto RD$'))),
+        h('tbody', null, [...d.filas, d.total].map((f, i, a) => h('tr', { class: i === a.length - 1 ? 'total' : '' },
+          h('td', null, f.nombre), h('td', { class: 'num' }, String(f.ventas)), h('td', { class: 'num' }, fmtVol(f.volumen)), h('td', { class: 'num' }, fmtDinero(f.monto))))))) : vacio('Sin ventas cobradas en ese período.'),
+      h('p', { class: 'nota' }, 'Solo cuenta ventas cobradas (CERRADA). Fechas en hora de la estación.'));
+  }
+  async function descargar() {
+    const r = await fetch('/v1' + consulta('csv'), { headers: { 'X-Terminal-Key': S.clave, Authorization: 'Bearer ' + S.token } });
+    if (!r.ok) { aviso.replaceChildren(banda('error-banda', 'No se pudo descargar (' + r.status + ')')); return; }
+    const url = URL.createObjectURL(await r.blob());
+    const a = h('a', { href: url, download: 'ventas-' + agrupar.value + '-' + desde.value + '-a-' + hasta.value + '.csv' });
+    document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
+  }
+  main.append(h('h1', null, 'Reportes de ventas'),
+    h('div', { class: 'filtros' },
+      h('label', { class: 'campo' }, 'Desde', desde), h('label', { class: 'campo' }, 'Hasta', hasta), h('label', { class: 'campo' }, 'Agrupar por', agrupar),
+      h('button', { class: 'btn primario', type: 'button', onclick: generar }, 'Generar'),
+      h('button', { class: 'btn', type: 'button', onclick: descargar }, 'Descargar CSV'),
+      h('button', { class: 'btn', type: 'button', onclick: () => window.print() }, 'Imprimir')),
+    aviso, zona);
+  [desde, hasta, agrupar].forEach(x => x.addEventListener('change', generar));
+  generar();
 }

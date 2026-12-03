@@ -154,6 +154,21 @@ paths:
       description: "Permiso config.editar. Caras, mangueras (por cara), productos y precios, conexión y modo BOS. El Fusion es la fuente de verdad."
       security: [{sesion: []}]
       responses: {'200': {description: "Configuración"}, '403': {description: "Sin permiso"}}
+  /v1/reportes/ventas:
+    get:
+      summary: "Reporte de ventas cobradas por rango de fechas"
+      description: |
+        Permiso reportes.todos. Cuenta solo ventas CERRADA (nada en curso, cancelado ni fallido). `desde` y `hasta` son
+        fechas locales de la estación (America/Santo_Domingo, UTC-4), ambas incluidas; por defecto hoy; máximo 366 días.
+        `agrupar`: combustible (por defecto), cara, pago, operador, turno, dia. `formato=csv` descarga el reporte
+        (UTF-8 con BOM; las celdas que empiezan por = + - @ se neutralizan para Excel).
+      security: [{sesion: []}]
+      parameters:
+        - {name: desde, in: query, required: false, schema: {type: string, format: date}}
+        - {name: hasta, in: query, required: false, schema: {type: string, format: date}}
+        - {name: agrupar, in: query, required: false, schema: {type: string, enum: [combustible, cara, pago, operador, turno, dia]}}
+        - {name: formato, in: query, required: false, schema: {type: string, enum: [json, csv]}}
+      responses: {'200': {description: "{agrupar, desde, hasta, filas:[{clave, nombre, ventas, volumen, monto}], total}"}, '400': {description: "Fechas o agrupación no válidas"}, '403': {description: "Sin permiso"}}
   /v1/ventas:
     get:
       summary: "Ventas recientes, la más nueva primero"

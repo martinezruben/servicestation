@@ -150,3 +150,11 @@ button.alerta.error { background: var(--error-f); border-color: rgba(248,113,113
 button.alerta.aviso { background: var(--aviso-f); border-color: rgba(251,191,36,.4); }
 button.alerta.cobrar { background: rgba(244,114,182,.12); border-color: rgba(244,114,182,.4); }
 button.alerta.inactivo { background: var(--inactivo-f); }
+
+tr.total td { font-weight: 800; border-top: 2px solid var(--borde); }
+@media print {
+  body { background: #fff; color: #000; }
+  header.barra, .riel, .filtros, .nota, button { display: none !important; }
+  .estructura { display: block; padding: 0; } main.contenedor { background: none; border: 0; padding: 0; }
+  .tabla-caja { background: none; border-color: #999; } th, td { color: #000; }
+}
