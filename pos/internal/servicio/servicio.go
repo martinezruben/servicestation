@@ -71,6 +71,7 @@ func Nuevo(cfg Config, alm *almacen.Almacen, log *slog.Logger) *Servicio {
 	if cfg.IntervaloReconciliacion == 0 {
 		cfg.IntervaloReconciliacion = time.Minute
 	}
+	alm.Tolerancia = cfg.ToleranciaVolumen
 	s := &Servicio{cfg: cfg, alm: alm, log: log, bus: eventos.Nuevo(1000)}
 	var ultOrden sync.Map // id -> "estado|motivo": no repite un aviso idéntico
 	alm.ObservarOrden(func(o *almacen.OrdenPrecio) {
@@ -546,19 +547,41 @@ func (s *Servicio) TurnoActual(operador string) (*almacen.Turno, error) {
 
 // CerrarTurno cuadra el efectivo contado contra las ventas cobradas en efectivo y cierra el turno.
 func (s *Servicio) CerrarTurno(operador string, efectivoContado float64) (*almacen.Turno, error) {
-	return s.alm.CerrarTurno(operador, efectivoContado)
+	return s.alm.CerrarTurno(operador, efectivoContado, s.lecturas())
 }
 
 func (s *Servicio) Turnos(operador string, limite int) ([]*almacen.Turno, error) {
 	return s.alm.Turnos(operador, limite)
 }
 
-// AbrirTurno abre el turno del operador con los surtidores que atiende.
-func (s *Servicio) AbrirTurno(operador, terminal string, caras []int) (*almacen.Turno, error) {
-	return s.alm.AbrirTurno(operador, terminal, caras)
+// lecturas lee los totalizadores del Fusion, sumando las mangueras de cada cara. Sin Fusion o con error devuelve
+// nil: el turno sigue su curso y sus tramos quedan SIN_LECTURA (no se inventa un cuadre).
+func (s *Servicio) lecturas() map[int]almacen.Lectura {
+	c, err := s.cliente()
+	if err != nil {
+		return nil
+	}
+	tots, err := c.Totales()
+	if err != nil {
+		s.log.Warn("no se pudieron leer los totalizadores", "err", err)
+		return nil
+	}
+	m := map[int]almacen.Lectura{}
+	for _, t := range tots {
+		l := m[t.Dispositivo]
+		l.Volumen += t.Volumen
+		l.Monto += t.Monto
+		m[t.Dispositivo] = l
+	}
+	return m
 }
 
-// CambiarCaras cambia los surtidores del turno abierto.
+// AbrirTurno abre el turno del operador con los surtidores que atiende y guarda su lectura inicial.
+func (s *Servicio) AbrirTurno(operador, terminal string, caras []int) (*almacen.Turno, error) {
+	return s.alm.AbrirTurno(operador, terminal, caras, s.lecturas())
+}
+
+// CambiarCaras cambia los surtidores del turno abierto: las que suelta cierran su tramo, las nuevas lo abren.
 func (s *Servicio) CambiarCaras(operador string, caras []int) (*almacen.Turno, error) {
-	return s.alm.CambiarCaras(operador, caras)
+	return s.alm.CambiarCaras(operador, caras, s.lecturas())
 }

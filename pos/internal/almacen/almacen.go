@@ -45,6 +45,8 @@ type Almacen struct {
 	db            *sql.DB
 	observar      func(*Venta)
 	observarOrden func(*OrdenPrecio)
+	// Tolerancia del cuadre por totalizador (volumen y monto); 0 = 0.01.
+	Tolerancia float64
 }
 
 // Observar registra una función que se llama (sin candados internos) tras crear una venta o
