@@ -158,9 +158,10 @@ func ventaVisible(ses *acceso.Sesion, v *almacen.Venta) bool {
 func nuevaAPI(svc *servicio.Servicio, acc *acceso.Servicio) http.Handler {
 	a := &api{svc, acc}
 	mux := http.NewServeMux()
+	montarPanel(mux)
 
 	mux.HandleFunc("GET /v1/estado", func(w http.ResponseWriter, r *http.Request) {
-		responder(w, 200, map[string]any{"fusion_conectado": svc.Conectado()})
+		responder(w, 200, map[string]any{"fusion_conectado": svc.Conectado(), "modo_bos": acc.ModoBOS})
 	})
 
 	// --- sesión ---

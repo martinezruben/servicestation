@@ -5,7 +5,7 @@ Dueño: Ruben (Santo Domingo). Idioma de trabajo: **español**. Respuestas corta
 ## Qué se construye
 - **POS de estación** (`pos/`, Go): único dueño del Fusion FCC (Wayne, IFSF FDC), TG Veeder-Root, pagos, e-CF DGII, impresión, sync con host maestro.
 - **App de terminal de pista** (Android, Sunmi V2/H10, impresora 58 mm): extensión del POS. PIN → inicio → nueva venta → surtidor abre → cuelga → cobra → imprime.
-- **Panel de estación** (web, hasta 20 caras) y **host maestro** (Go + PostgreSQL).
+- **Panel de estación** (web, hasta 20 caras; `pos/cmd/pos/panel/`, HTML+CSS+JS sin build, embebido en el binario del POS y servido en `/panel/`; ver sección Panel) y **host maestro** (Go + PostgreSQL).
 - Pagos: efectivo, tarjeta (terminales AZUL/CardNET arrancados por el POS), crédito, flota (delegación vía FCC con transacción marcada).
 - Stack: Go, SQLite WAL `synchronous=FULL` (modernc, un solo escritor), PostgreSQL (host), Kotlin/Compose, TypeScript, OpenAPI.
 
@@ -20,6 +20,12 @@ Dueño: Ruben (Santo Domingo). Idioma de trabajo: **español**. Respuestas corta
 - POS + host simulado: `bin/sim-host -clave k1`; `bin/pos ... -host-url http://127.0.0.1:9000 -host-clave-archivo clave -host-secreto-pin-archivo secreto -estacion EST01` (el secreto de PIN de la cadena, ≥16 bytes, es obligatorio con `-host-url`).
 - POS contra simulador: `bin/sim-fcc -escuchar 127.0.0.1:4710` y `bin/pos -fcc 127.0.0.1:4710 -db prueba.db`.
 - Instalar: `bin/pos admin primer-gerente -nombre X` y `bin/pos admin nueva-terminal -nombre N -tipo pista|caja|panel`.
+
+## Panel (`/panel/`)
+- Se abre en `http://<pos>:8080/panel/` (la raíz redirige). Es una terminal tipo `panel`: la primera vez pide la **clave de la terminal** (`pos admin nueva-terminal -tipo panel`; queda en `localStorage`) y luego el PIN (el token vive en `sessionStorage`). PIN temporal → pantalla de cambio.
+- Secciones según permisos: Tablero (caras en vivo por sondeo cada 2 s, ventas en curso, chips Fusion/Modo BOS), Ventas (filtros), Turnos (mi turno, reporte 58 mm, turnos recientes, huérfanas con resolución), Precios (cambio → orden al Fusion), Accesos (usuarios y terminales de solo lectura; desbloqueo local).
+- Sin dependencias ni paso de compilación; todo texto de la API entra con `textContent`; CSP estricta (`default-src 'self'`, sin inline). `/v1/eventos` (WebSocket) no se usa aún: el navegador no puede mandar `X-Terminal-Key`.
+- Probado con Playwright (escritorio y móvil) contra `bin/pos` + `bin/sim-fcc`; sin pruebas automáticas de UI en el repo (solo que se sirve con sus cabeceras).
 
 ## Flujo
 `main` protegida; todo por PR con CI verde (ver CONTRIBUTING.md). Nunca subir PIN, claves `tk_`, `.db` ni logs reales.

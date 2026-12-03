@@ -1,0 +1,360 @@
+// Panel de estación: habla con la API /v1 del propio POS. Sin dependencias ni paso de compilación.
+// Todo texto que viene de la API entra al DOM con textContent (nunca innerHTML).
+const app = document.getElementById('app');
+
+// ---------- utilidades ----------
+function h(tag, props, ...hijos) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v === false || v == null) continue;
+    if (k === 'class') e.className = v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k in e && k !== 'list') e[k] = v;
+    else e.setAttribute(k, v === true ? '' : v);
+  }
+  for (const x of hijos.flat()) if (x != null && x !== false) e.append(x.nodeType ? x : document.createTextNode(String(x)));
+  return e;
+}
+const fmtDinero = n => new Intl.NumberFormat('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n ?? 0);
+const fmtVol = n => new Intl.NumberFormat('es-DO', { minimumFractionDigits: 3, maximumFractionDigits: 3 }).format(n ?? 0);
+const fmtFecha = s => { if (!s) return ''; const d = new Date(s); return isNaN(d) ? '' : d.toLocaleString('es-DO', { timeZone: 'America/Santo_Domingo', dateStyle: 'short', timeStyle: 'medium' }); };
+const guardar = (k, v, sess) => { try { (sess ? sessionStorage : localStorage).setItem(k, v); } catch {} };
+const leer = (k, sess) => { try { return (sess ? sessionStorage : localStorage).getItem(k); } catch { return null; } };
+const borrar = (k, sess) => { try { (sess ? sessionStorage : localStorage).removeItem(k); } catch {} };
+
+const S = { clave: leer('panel_clave'), token: leer('panel_token', true), sesion: null, vista: 'tablero', refresco: null };
+const tiene = p => !!S.sesion && S.sesion.permisos.includes(p);
+
+async function api(metodo, ruta, cuerpo) {
+  const cab = { 'X-Terminal-Key': S.clave || '' };
+  if (S.token) cab['Authorization'] = 'Bearer ' + S.token;
+  if (cuerpo !== undefined) cab['Content-Type'] = 'application/json';
+  let r;
+  try {
+    r = await fetch('/v1' + ruta, { method: metodo, headers: cab, body: cuerpo === undefined ? undefined : JSON.stringify(cuerpo) });
+  } catch {
+    return { ok: false, status: 0, data: { error: 'Sin conexión con el POS' } };
+  }
+  const tipo = r.headers.get('content-type') || '';
+  let data = null;
+  if (r.status !== 204) data = tipo.includes('json') ? await r.json().catch(() => null) : await r.text();
+  if (r.status === 401 && S.token) { salir(false); }
+  return { ok: r.ok, status: r.status, data };
+}
+const msgError = r => (r.data && r.data.error) || 'Error ' + r.status;
+
+function detenerRefresco() { if (S.refresco) { clearInterval(S.refresco); S.refresco = null; } }
+function refrescar(fn, ms) { detenerRefresco(); fn(); S.refresco = setInterval(fn, ms); }
+
+function salir(avisar) {
+  detenerRefresco();
+  S.token = null; S.sesion = null; borrar('panel_token', true);
+  pantallaPIN(avisar === false ? 'La sesión terminó. Entra de nuevo.' : '');
+}
+
+// ---------- acceso ----------
+function pantallaClave(error) {
+  detenerRefresco();
+  const campo = h('input', { type: 'password', autocomplete: 'off', required: true, 'aria-label': 'Clave del panel' });
+  app.replaceChildren(h('div', { class: 'login tarjeta' },
+    h('h1', null, 'Panel de estación'),
+    h('p', null, 'Esta pantalla es una terminal registrada en el POS. Escribe su clave una sola vez; queda guardada en este navegador.'),
+    error && h('div', { class: 'error-banda', role: 'alert' }, error),
+    h('form', { onsubmit: async e => {
+        e.preventDefault();
+        S.clave = campo.value.trim(); guardar('panel_clave', S.clave);
+        pantallaPIN('');
+      } },
+      h('label', { class: 'campo' }, 'Clave de la terminal', campo),
+      h('button', { class: 'btn primario', type: 'submit' }, 'Continuar'))));
+  campo.focus();
+}
+
+function pantallaPIN(aviso) {
+  detenerRefresco();
+  const campo = h('input', { type: 'password', inputMode: 'numeric', autocomplete: 'off', maxLength: 6, required: true, 'aria-label': 'PIN' });
+  const banda = h('div', { role: 'alert' });
+  if (aviso) { banda.className = 'aviso-banda'; banda.textContent = aviso; }
+  app.replaceChildren(h('div', { class: 'login tarjeta' },
+    h('h1', null, 'Entrar'),
+    banda,
+    h('form', { onsubmit: async e => {
+        e.preventDefault();
+        const r = await api('POST', '/sesion', { pin: campo.value });
+        campo.value = '';
+        if (!r.ok) {
+          banda.className = 'error-banda';
+          banda.textContent = r.status === 401 ? 'PIN o clave de terminal incorrectos.' : r.status === 429 ? 'Terminal bloqueada por intentos fallidos. Pide a un supervisor que la desbloquee.' : msgError(r);
+          return;
+        }
+        S.token = r.data.token; guardar('panel_token', S.token, true); S.sesion = r.data;
+        iniciar();
+      } },
+      h('label', { class: 'campo' }, 'PIN', campo),
+      h('button', { class: 'btn primario', type: 'submit' }, 'Entrar'),
+      h('button', { class: 'btn', type: 'button', onclick: () => { borrar('panel_clave'); S.clave = null; pantallaClave(''); } }, 'Cambiar la clave de la terminal'))));
+  campo.focus();
+}
+
+function pantallaCambioPIN() {
+  detenerRefresco();
+  const a = h('input', { type: 'password', inputMode: 'numeric', maxLength: 6, required: true });
+  const n = h('input', { type: 'password', inputMode: 'numeric', maxLength: 6, required: true });
+  const banda = h('div', { role: 'alert' });
+  app.replaceChildren(h('div', { class: 'login tarjeta' },
+    h('h1', null, 'Cambia tu PIN'),
+    h('p', null, 'Tu PIN es temporal. Elige uno nuevo de 4 a 6 dígitos (sin repetidos ni secuencias).'),
+    banda,
+    h('form', { onsubmit: async e => {
+        e.preventDefault();
+        const r = await api('POST', '/sesion/pin', { pin_actual: a.value, pin_nuevo: n.value });
+        if (!r.ok) { banda.className = 'error-banda'; banda.textContent = msgError(r); return; }
+        const s = await api('GET', '/sesion');
+        if (s.ok) { S.sesion = s.data; iniciar(); } else salir(false);
+      } },
+      h('label', { class: 'campo' }, 'PIN actual', a),
+      h('label', { class: 'campo' }, 'PIN nuevo', n),
+      h('button', { class: 'btn primario', type: 'submit' }, 'Cambiar PIN'))));
+  a.focus();
+}
+
+async function iniciar() {
+  if (!S.clave) return pantallaClave('');
+  if (!S.token) return pantallaPIN('');
+  if (!S.sesion) {
+    const r = await api('GET', '/sesion');
+    if (!r.ok) return pantallaPIN(r.status === 401 ? '' : msgError(r));
+    S.sesion = r.data;
+  }
+  if (S.sesion.pin_temporal) return pantallaCambioPIN();
+  armarMarco();
+}
+
+// ---------- marco ----------
+const VISTAS = [
+  { id: 'tablero', titulo: 'Tablero', ver: () => true, f: vistaTablero },
+  { id: 'ventas', titulo: 'Ventas', ver: () => true, f: vistaVentas },
+  { id: 'turnos', titulo: 'Turnos', ver: () => true, f: vistaTurnos },
+  { id: 'precios', titulo: 'Precios', ver: () => true, f: vistaPrecios },
+  { id: 'accesos', titulo: 'Accesos', ver: () => tiene('usuarios.ver') || tiene('terminales.ver'), f: vistaAccesos },
+];
+
+let estadoPOS = null;
+function armarMarco() {
+  const chipFusion = h('span', { class: 'chip inactivo', id: 'chip-fusion' }, 'Fusion…');
+  const chipBOS = h('span', { class: 'chip info', id: 'chip-bos', hidden: true }, 'Modo BOS');
+  const main = h('main', { class: 'contenedor', id: 'vista' });
+  const tabs = h('nav', { class: 'tabs', 'aria-label': 'Secciones' });
+  const pintarTabs = () => tabs.replaceChildren(...VISTAS.filter(v => v.ver()).map(v =>
+    h('button', { type: 'button', 'aria-current': S.vista === v.id ? 'page' : false, onclick: () => { S.vista = v.id; pintarTabs(); abrirVista(); } }, v.titulo)));
+  pintarTabs();
+  app.replaceChildren(
+    h('header', { class: 'barra' }, h('div', { class: 'fila' },
+      h('span', { class: 'marca' }, 'Panel de estación'), tabs, h('span', { class: 'espacio' }), chipBOS, chipFusion,
+      h('span', null, S.sesion.usuario.nombre), h('span', { class: 'chip inactivo' }, S.sesion.usuario.perfil),
+      h('button', { class: 'btn', type: 'button', onclick: async () => { await api('DELETE', '/sesion'); salir(true); } }, 'Salir'))),
+    main);
+  async function sondearEstado() {
+    const r = await api('GET', '/estado');
+    if (!r.ok) return;
+    estadoPOS = r.data;
+    chipFusion.textContent = r.data.fusion_conectado ? 'Fusion conectado' : 'Fusion desconectado';
+    chipFusion.className = 'chip ' + (r.data.fusion_conectado ? 'ok' : 'error');
+    chipBOS.hidden = !r.data.modo_bos;
+  }
+  sondearEstado(); setInterval(sondearEstado, 5000);
+  abrirVista();
+}
+function abrirVista() {
+  detenerRefresco();
+  const v = VISTAS.find(x => x.id === S.vista) || VISTAS[0];
+  const main = document.getElementById('vista');
+  main.replaceChildren();
+  v.f(main);
+}
+const vacio = t => h('div', { class: 'vacio' }, t);
+const banda = (clase, t) => h('div', { class: clase, role: 'status' }, t);
+
+// ---------- tablero ----------
+function infoCara(c) {
+  const e = String(c.estado || '').toUpperCase();
+  if (/FUELLING|STARTED|STARTING/.test(e)) return { t: 'Despachando', k: 'info', viva: true };
+  if (/AUTHORI[SZ]ED/.test(e)) return { t: 'Autorizada', k: 'info' };
+  if (/CALLING|REQUESTED|CONSENT/.test(e)) return { t: 'Manguera arriba', k: 'aviso' };
+  if (/SUSPENDED|PAUSED/.test(e)) return { t: 'En pausa', k: 'aviso' };
+  if (/READY|IDLE/.test(e)) return { t: 'Libre', k: 'ok' };
+  if (/CLOSED/.test(e)) return { t: 'Cerrada', k: 'inactivo' };
+  if (/ERROR|INOPERATIVE|OFFLINE/.test(e)) return { t: 'Sin respuesta', k: 'error' };
+  return { t: c.estado || '—', k: 'inactivo' };
+}
+function vistaTablero(main) {
+  const zona = h('div'); const venActivas = h('div');
+  main.append(h('h1', null, 'Caras'), zona, h('h2', null, 'Ventas en curso'), venActivas);
+  refrescar(async () => {
+    const [c, v] = await Promise.all([api('GET', '/caras'), api('GET', '/ventas?limite=100')]);
+    if (!c.ok) {
+      zona.replaceChildren(c.status === 503 ? banda('aviso-banda', 'El POS no tiene conexión con el Fusion: no se pueden leer los surtidores.') : banda('error-banda', msgError(c)));
+    } else if (!c.data.caras.length) {
+      zona.replaceChildren(vacio('El Fusion no reporta caras.'));
+    } else {
+      zona.replaceChildren(h('div', { class: 'caras' }, c.data.caras.map(x => {
+        const i = infoCara(x);
+        return h('div', { class: 'cara ' + i.k + (i.viva ? ' despachando' : '') },
+          h('div', { class: 'num' }, x.cara), h('div', { class: 'est' }, i.t), x.ocupada && h('div', { class: 'sub' }, 'venta activa'));
+      })));
+    }
+    if (v.ok) {
+      const enCurso = v.data.ventas.filter(x => !['CERRADA', 'CANCELADA', 'FALLIDA'].includes(x.estado));
+      venActivas.replaceChildren(enCurso.length ? tablaVentas(enCurso) : vacio('No hay ventas en curso.'));
+    }
+  }, 2000);
+}
+
+// ---------- ventas ----------
+const ESTADOS_VENTA = ['CREADA', 'AUTORIZANDO', 'AUTORIZADA', 'ABIERTA', 'DESPACHANDO', 'COLGADA', 'COBRANDO', 'CERRADA', 'CANCELADA', 'FALLIDA'];
+function tablaVentas(vs) {
+  const chip = e => h('span', { class: 'chip ' + (e === 'CERRADA' ? 'ok' : e === 'FALLIDA' ? 'error' : e === 'CANCELADA' ? 'inactivo' : 'info') }, e);
+  return h('div', { class: 'tabla-caja' }, h('table', null,
+    h('thead', null, h('tr', null, h('th', null, 'Cara'), h('th', null, 'Estado'), h('th', null, 'Pago'), h('th', { class: 'num' }, 'Volumen'), h('th', { class: 'num' }, 'Precio'), h('th', { class: 'num' }, 'Monto'), h('th', null, 'Anomalía'))),
+    h('tbody', null, vs.map(v => h('tr', null, h('td', null, v.cara), h('td', null, chip(v.estado)), h('td', null, v.forma_pago || '—'),
+      h('td', { class: 'num' }, fmtVol(v.volumen)), h('td', { class: 'num' }, fmtDinero(v.precio)), h('td', { class: 'num' }, fmtDinero(v.monto)), h('td', null, v.anomalia || ''))))));
+}
+function vistaVentas(main) {
+  const est = h('select', null, h('option', { value: '' }, 'Todos'), ESTADOS_VENTA.map(e => h('option', { value: e }, e)));
+  const cara = h('input', { type: 'number', min: 1, max: 99, placeholder: 'Todas', style: 'width:90px' });
+  const lim = h('select', null, [25, 50, 100].map(n => h('option', { value: n }, n)));
+  const zona = h('div');
+  const cargar = async () => {
+    const q = new URLSearchParams({ limite: lim.value });
+    if (est.value) q.set('estado', est.value);
+    if (cara.value) q.set('cara', cara.value);
+    const r = await api('GET', '/ventas?' + q);
+    zona.replaceChildren(!r.ok ? banda('error-banda', msgError(r)) : r.data.ventas.length ? tablaVentas(r.data.ventas) : vacio('Sin ventas con ese filtro.'));
+  };
+  main.append(h('h1', null, 'Ventas'),
+    h('div', { class: 'filtros' }, h('label', { class: 'campo' }, 'Estado', est), h('label', { class: 'campo' }, 'Cara', cara), h('label', { class: 'campo' }, 'Cantidad', lim),
+      h('button', { class: 'btn', type: 'button', onclick: cargar }, 'Actualizar')),
+    zona);
+  [est, cara, lim].forEach(x => x.addEventListener('change', cargar));
+  refrescar(cargar, 5000);
+}
+
+// ---------- turnos ----------
+function datos(pares) {
+  return h('div', { class: 'rejilla' }, pares.map(([k, v]) => h('div', { class: 'tarjeta dato' }, h('div', { class: 'v' }, v), h('div', { class: 'k' }, k))));
+}
+function vistaTurnos(main) {
+  const actual = h('div'); const reporte = h('div'); const lista = h('div'); const huerf = h('div');
+  main.append(h('h1', null, 'Mi turno'), actual, reporte);
+  if (tiene('reportes.turno')) main.append(h('h2', null, 'Turnos recientes'), lista);
+  if (tiene('huerfanas.resolver')) main.append(h('h2', null, 'Transacciones huérfanas pendientes'), huerf);
+
+  async function verReporte(id) {
+    const r = await api('GET', '/turnos/' + encodeURIComponent(id) + '/reporte');
+    reporte.replaceChildren(r.ok ? h('div', null, h('h2', null, 'Reporte del turno (58 mm)'), h('pre', { class: 'reporte' }, r.data)) : banda('error-banda', msgError(r)));
+  }
+  async function cargarActual() {
+    const r = await api('GET', '/turnos/actual');
+    if (r.status === 404) { actual.replaceChildren(vacio('No tienes un turno abierto. El turno se abre desde la terminal de pista.')); return; }
+    if (!r.ok) { actual.replaceChildren(banda('error-banda', msgError(r))); return; }
+    const t = r.data;
+    actual.replaceChildren(datos([['Caras', (t.caras || []).join(', ') || '—'], ['Ventas cerradas', t.ventas], ['Total', fmtDinero(t.total)], ['Efectivo esperado', fmtDinero(t.efectivo_esperado)]]),
+      h('p', null, h('button', { class: 'btn', type: 'button', onclick: () => verReporte('actual') }, 'Ver reporte')));
+  }
+  async function cargarLista() {
+    const r = await api('GET', '/turnos?limite=20');
+    if (!r.ok) { lista.replaceChildren(banda('error-banda', msgError(r))); return; }
+    const ts = r.data.turnos || [];
+    lista.replaceChildren(!ts.length ? vacio('Sin turnos.') : h('div', { class: 'tabla-caja' }, h('table', null,
+      h('thead', null, h('tr', null, h('th', null, 'Abierto'), h('th', null, 'Estado'), h('th', null, 'Caras'), h('th', { class: 'num' }, 'Ventas'), h('th', { class: 'num' }, 'Total'), h('th', { class: 'num' }, 'Diferencia'), h('th', null, ''))),
+      h('tbody', null, ts.map(t => h('tr', null, h('td', null, fmtFecha(t.abierto)), h('td', null, h('span', { class: 'chip ' + (t.estado === 'ABIERTO' ? 'info' : 'ok') }, t.estado)),
+        h('td', null, (t.caras || []).join(', ')), h('td', { class: 'num' }, t.ventas), h('td', { class: 'num' }, fmtDinero(t.total)),
+        h('td', { class: 'num' }, t.diferencia == null ? '—' : fmtDinero(t.diferencia)),
+        h('td', null, h('button', { class: 'btn', type: 'button', onclick: () => verReporte(t.id) }, 'Reporte'))))))));
+  }
+  async function cargarHuerfanas() {
+    const r = await api('GET', '/huerfanas?estado=pendiente');
+    if (!r.ok) { huerf.replaceChildren(banda('error-banda', msgError(r))); return; }
+    const hs = r.data.huerfanas || [];
+    if (!hs.length) { huerf.replaceChildren(vacio('No hay huérfanas pendientes.')); return; }
+    huerf.replaceChildren(banda('aviso-banda', 'Una huérfana abierta bloquea el cierre del turno de su cara. Resolver no limpia la transacción en el Fusion.'),
+      h('div', { class: 'tabla-caja' }, h('table', null,
+        h('thead', null, h('tr', null, h('th', null, 'Fecha'), h('th', null, 'Cara'), h('th', { class: 'num' }, 'Volumen'), h('th', { class: 'num' }, 'Monto'), h('th', null, 'Motivo'), h('th', null, 'Nota'), h('th', null, ''))),
+        h('tbody', null, hs.map(x => {
+          const mot = h('select', { 'aria-label': 'Motivo' }, [['calibracion', 'Calibración'], ['cobrado_aparte', 'Cobrado aparte'], ['error_operativo', 'Error operativo'], ['otro', 'Otro']].map(([v, t]) => h('option', { value: v }, t)));
+          const nota = h('input', { placeholder: 'Nota (mín. 3 letras)', 'aria-label': 'Nota' });
+          return h('tr', null, h('td', null, fmtFecha(x.ts)), h('td', null, x.cara), h('td', { class: 'num' }, fmtVol(x.volumen)), h('td', { class: 'num' }, fmtDinero(x.monto)), h('td', null, mot), h('td', null, nota),
+            h('td', null, h('button', { class: 'btn primario', type: 'button', onclick: async () => {
+              const rr = await api('POST', '/huerfanas/' + x.id + '/resolucion', { motivo: mot.value, nota: nota.value });
+              if (!rr.ok) { alert(msgError(rr)); return; }
+              cargarHuerfanas();
+            } }, 'Resolver')));
+        })))));
+  }
+  refrescar(() => { cargarActual(); if (tiene('reportes.turno')) cargarLista(); if (tiene('huerfanas.resolver')) cargarHuerfanas(); }, 10000);
+}
+
+// ---------- precios ----------
+function vistaPrecios(main) {
+  const zona = h('div'); const aviso = h('div');
+  main.append(h('h1', null, 'Precios'), aviso, zona);
+  let editando = false;
+  async function cargar() {
+    if (editando) return;
+    const r = await api('GET', '/precios');
+    if (!r.ok) { zona.replaceChildren(banda('error-banda', msgError(r))); return; }
+    const ps = r.data.precios || [];
+    zona.replaceChildren(!ps.length ? vacio('Sin precios: el POS aún no los leyó del Fusion.') : h('div', { class: 'tabla-caja' }, h('table', null,
+      h('thead', null, h('tr', null, h('th', null, 'Producto'), h('th', null, 'Nombre'), h('th', { class: 'num' }, 'Precio'), h('th', null, 'Actualizado'), tiene('precios.cambiar') && h('th', null, 'Cambiar'))),
+      h('tbody', null, ps.map(p => {
+        const inp = h('input', { type: 'number', step: '0.01', min: '0', style: 'width:110px', 'aria-label': 'Precio nuevo de ' + p.nombre });
+        inp.addEventListener('focus', () => { editando = true; }); inp.addEventListener('blur', () => { editando = false; });
+        return h('tr', null, h('td', null, p.producto), h('td', null, p.nombre), h('td', { class: 'num' }, fmtDinero(p.precio)), h('td', null, fmtFecha(p.actualizado)),
+          tiene('precios.cambiar') && h('td', null, inp, ' ', h('button', { class: 'btn primario', type: 'button', onclick: async () => {
+            const v = parseFloat(inp.value);
+            if (!(v > 0)) { alert('Escribe un precio mayor que cero.'); return; }
+            if (!confirm('Cambiar ' + p.nombre + ' de ' + fmtDinero(p.precio) + ' a ' + fmtDinero(v) + '?')) return;
+            const rr = await api('PUT', '/precios/' + p.producto, { nombre: p.nombre, precio: v });
+            aviso.replaceChildren(rr.ok ? banda('ok-banda', 'Orden enviada al Fusion. El precio de lista cambia cuando el Fusion la confirma (puede tardar unos segundos).') : banda('error-banda', msgError(rr)));
+            editando = false; cargar();
+          } }, 'Aplicar')));
+      })))));
+  }
+  refrescar(cargar, 5000);
+}
+
+// ---------- accesos ----------
+function vistaAccesos(main) {
+  const us = h('div'); const te = h('div'); const nota = h('div');
+  main.append(h('h1', null, 'Accesos'), nota);
+  if (tiene('usuarios.ver')) main.append(h('h2', null, 'Usuarios'), us);
+  if (tiene('terminales.ver')) main.append(h('h2', null, 'Terminales'), te);
+  async function cargar() {
+    if (estadoPOS && estadoPOS.modo_bos) nota.replaceChildren(banda('aviso-banda', 'Modo BOS: usuarios, perfiles, PIN y terminales se administran en el BOS. Aquí solo se consultan; el desbloqueo por intentos fallidos sigue siendo local.'));
+    if (tiene('usuarios.ver')) {
+      const r = await api('GET', '/usuarios');
+      us.replaceChildren(!r.ok ? banda('error-banda', msgError(r)) : h('div', { class: 'tabla-caja' }, h('table', null,
+        h('thead', null, h('tr', null, h('th', null, 'Nombre'), h('th', null, 'Perfil'), h('th', null, 'Estado'))),
+        h('tbody', null, (r.data || []).map(u => h('tr', null, h('td', null, u.nombre), h('td', null, u.perfil),
+          h('td', null, h('span', { class: 'chip ' + (u.activo ? 'ok' : 'inactivo') }, u.activo ? 'Activo' : 'Inactivo'), u.pin_temporal && ' ', u.pin_temporal && h('span', { class: 'chip aviso' }, 'PIN temporal'))))))));
+    }
+    if (tiene('terminales.ver')) {
+      const r = await api('GET', '/terminales');
+      te.replaceChildren(!r.ok ? banda('error-banda', msgError(r)) : h('div', { class: 'tabla-caja' }, h('table', null,
+        h('thead', null, h('tr', null, h('th', null, 'Nombre'), h('th', null, 'Tipo'), h('th', null, 'Estado'), h('th', { class: 'num' }, 'Fallos'), h('th', null, ''))),
+        h('tbody', null, (r.data || []).map(t => {
+          const bloq = t.bloqueada_hasta && new Date(t.bloqueada_hasta) > new Date();
+          return h('tr', null, h('td', null, t.nombre), h('td', null, t.tipo),
+            h('td', null, h('span', { class: 'chip ' + (!t.activa ? 'inactivo' : bloq ? 'error' : 'ok') }, !t.activa ? 'Inactiva' : bloq ? 'Bloqueada' : 'Activa')),
+            h('td', { class: 'num' }, t.fallos),
+            h('td', null, tiene('terminales.desbloquear') && (bloq || t.fallos > 0) && h('button', { class: 'btn', type: 'button', onclick: async () => {
+              const rr = await api('POST', '/terminales/' + t.id + '/desbloqueo');
+              if (!rr.ok) alert(msgError(rr)); else cargar();
+            } }, 'Desbloquear')));
+        })))));
+    }
+  }
+  refrescar(cargar, 10000);
+}
+
+iniciar();
