@@ -5,8 +5,9 @@
 //	sonda -host 192.168.1.20 -modo router            (estado, config, totales)
 //	sonda -host 192.168.1.20 -modo router -escuchar 60
 //	sonda -host 192.168.1.20 -modo fdc -app POS1 -ws POS01
+//	sonda -host 192.168.1.20 -modo fdc -escribir-precio 3=1.5 -restaurar 3=999.9   (SOLO laboratorio)
 //
-// No autoriza surtidores ni limpia ventas. Guarda todo en sonda.log.
+// Sin -escribir-precio no escribe nada. No autoriza surtidores ni limpia ventas. Guarda todo en sonda.log.
 package main
 
 import (
@@ -23,7 +24,7 @@ import (
 
 var logf *os.File
 var respuestas = make(chan string, 64)
-var version = "sonda v5"
+var version = "sonda v6"
 
 func log(format string, a ...any) {
 	line := fmt.Sprintf("%s ", time.Now().Format("15:04:05.000")) + fmt.Sprintf(format, a...)
@@ -130,7 +131,38 @@ func fdcLogOn(app, ws, id, ver string, xsd bool) string {
 		app, ws, id, attrs, time.Now().Format("2006-01-02T15:04:05"), ver)
 }
 
-func fdc(host string, puerto int, app, ws string, escuchar int, ifver string) {
+// pruebaPrecio envía ChangeFuelPrice con "prod=precio[,prod=precio]", lee GetFuelPrices
+// y restaura con los valores de "restaurar". No se llama sin -escribir-precio.
+func pruebaPrecio(c net.Conn, app, ws, escribir, restaurar string) {
+	cuerpo := func(lista string) string {
+		var b strings.Builder
+		b.WriteString("<FuelPrices>")
+		for _, par := range strings.Split(lista, ",") {
+			kv := strings.SplitN(strings.TrimSpace(par), "=", 2)
+			if len(kv) == 2 {
+				fmt.Fprintf(&b, `<Price ProductNo="%s" UnitPrice="%s"/>`, kv[0], kv[1])
+			}
+		}
+		b.WriteString("</FuelPrices>")
+		return b.String()
+	}
+	paso := func(tipo, cu, id string) {
+		log(">> %s (ESCRITURA DE LABORATORIO)", tipo)
+		fdcEnviar(c, fdcSolicitud(tipo, app, ws, id, cu))
+		time.Sleep(1500 * time.Millisecond)
+	}
+	paso("GetFuelPrices", "", "P0001")
+	paso("ChangeFuelPrice", cuerpo(escribir), "P0002")
+	paso("GetFuelPrices", "", "P0003")
+	if restaurar != "" {
+		paso("ChangeFuelPrice", cuerpo(restaurar), "P0004")
+		paso("GetFuelPrices", "", "P0005")
+	} else {
+		log("AVISO: sin -restaurar; el precio de prueba queda en el Fusion")
+	}
+}
+
+func fdc(host string, puerto int, app, ws string, escuchar int, ifver, escribir, restaurar string) {
 	c, err := net.DialTimeout("tcp", fmt.Sprintf("%s:%d", host, puerto), 5*time.Second)
 	if err != nil {
 		log("FDC no conecta: %v", err)
@@ -206,12 +238,20 @@ func fdc(host string, puerto int, app, ws string, escuchar int, ifver string) {
 		{"GetFPState", `<DeviceClass Type="FP" DeviceID="*"/>`},
 		{"GetAvailableFuelSaleTrxs", `<DeviceClass Type="FP" DeviceID="*"/>`},
 		{"GetTotals", `<DeviceClass Type="FP" DeviceID="*" NozzleNo="*"/>`},
+		// Lecturas para verificar formatos que el POS asume (solo lectura)
+		{"GetFuelPrices", ``},
+		{"GetFuelSaleTrxDetails", `<DeviceClass Type="FP" DeviceID="1"/><TransactionSeqNo>*</TransactionSeqNo>`},
+		{"GetFuelSaleTrxDetails", `<DeviceClass Type="FP" DeviceID="1"/><TransactionSeqNo>1</TransactionSeqNo>`},
 	}
 	for i, p := range pasos {
 		x := fdcSolicitud(p.tipo, app, ws, fmt.Sprintf("%05d", i+1), p.cuerpo)
 		log(">> %s", p.tipo)
 		fdcEnviar(c, x)
 		time.Sleep(900 * time.Millisecond)
+	}
+	if escribir != "" {
+		// SOLO LABORATORIO: cambia el precio y lo restaura. Cada paso queda en el log.
+		pruebaPrecio(c, app, ws, escribir, restaurar)
 	}
 	if escuchar > 0 {
 		log("Escuchando %d s (enviando POSReady cada 10 s)...", escuchar)
@@ -253,6 +293,8 @@ func main() {
 	escuchar := flag.Int("escuchar", 0, "segundos escuchando eventos")
 	ifver := flag.String("ifver", "1.0", "InterfaceVersion para LogOn (FDC)")
 	abrir := flag.Bool("abrir", false, "router: abre los surtidores (solo laboratorio)")
+	escribir := flag.String("escribir-precio", "", "fdc, SOLO LABORATORIO: ChangeFuelPrice con prod=precio[,prod=precio]")
+	restaurar := flag.String("restaurar", "", "fdc: valores a restaurar tras -escribir-precio (prod=precio,...)")
 	flag.Parse()
 	logf, _ = os.Create("sonda.log")
 	log("%s", version)
@@ -271,7 +313,7 @@ func main() {
 		if p == 0 {
 			p = 4710
 		}
-		fdc(*host, p, *app, *ws, *escuchar, *ifver)
+		fdc(*host, p, *app, *ws, *escuchar, *ifver, *escribir, *restaurar)
 	default:
 		fmt.Println("modo desconocido")
 	}
