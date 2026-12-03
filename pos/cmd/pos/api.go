@@ -52,6 +52,8 @@ func fallo(w http.ResponseWriter, err error) {
 		code = http.StatusUnauthorized
 	case errors.Is(err, acceso.ErrSinPermiso):
 		code = http.StatusForbidden
+	case errors.Is(err, acceso.ErrGestionadoBOS):
+		code = http.StatusForbidden
 	case errors.Is(err, acceso.ErrNoExiste), errors.Is(err, almacen.ErrNoExiste), errors.Is(err, almacen.ErrSinTurno):
 		code = http.StatusNotFound
 	case errors.Is(err, acceso.ErrPINEnUso), errors.Is(err, acceso.ErrNombreEnUso), errors.Is(err, acceso.ErrAutoModificacion),
@@ -68,6 +70,9 @@ func fallo(w http.ResponseWriter, err error) {
 		code = http.StatusServiceUnavailable
 	}
 	body := map[string]any{"error": err.Error()}
+	if errors.Is(err, acceso.ErrGestionadoBOS) {
+		body["codigo"] = "GESTIONADO_POR_BOS"
+	}
 	if errors.As(err, &bl) {
 		body["bloqueada_hasta"] = bl.Hasta
 	}

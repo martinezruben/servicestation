@@ -44,6 +44,29 @@ type host struct {
 	turnos      map[string]json.RawMessage
 	ordenTurnos []string
 	abiertos    json.RawMessage
+	// directorio de usuarios del BOS simulado: perfiles y usuarios con número de secuencia (cursor)
+	perfiles, usuarios []item
+	rechazosDir        json.RawMessage
+}
+
+type item struct {
+	Seq int
+	Raw json.RawMessage
+}
+
+// desde devuelve los elementos con secuencia mayor al cursor y el nuevo cursor.
+func desde(xs []item, cursor string) ([]json.RawMessage, string) {
+	c, _ := strconv.Atoi(cursor)
+	out, max := []json.RawMessage{}, c
+	for _, x := range xs {
+		if x.Seq > c {
+			out = append(out, x.Raw)
+			if x.Seq > max {
+				max = x.Seq
+			}
+		}
+	}
+	return out, strconv.Itoa(max)
 }
 
 func (h *host) sync(w http.ResponseWriter, r *http.Request) {
@@ -59,8 +82,12 @@ func (h *host) sync(w http.ResponseWriter, r *http.Request) {
 			Estado  string `json:"estado"`
 			Motivo  string `json:"motivo"`
 		} `json:"resultados"`
-		TurnosCerrados []json.RawMessage `json:"turnos_cerrados"`
-		TurnosAbiertos json.RawMessage   `json:"turnos_abiertos"`
+		TurnosCerrados   []json.RawMessage `json:"turnos_cerrados"`
+		TurnosAbiertos   json.RawMessage   `json:"turnos_abiertos"`
+		CatalogoPermisos int               `json:"catalogo_permisos"`
+		CursorPerfiles   string            `json:"cursor_perfiles"`
+		CursorUsuarios   string            `json:"cursor_usuarios"`
+		Rechazos         json.RawMessage   `json:"directorio_rechazos"`
 	}
 	var crudo map[string]any
 	body := http.MaxBytesReader(w, r.Body, 1<<20)
@@ -103,6 +130,14 @@ func (h *host) sync(w http.ResponseWriter, r *http.Request) {
 		ackTurnos = append(ackTurnos, t.ID)
 	}
 	h.abiertos = s.TurnosAbiertos
+	resp := map[string]any{}
+	if s.CatalogoPermisos > 0 { // el POS está en modo BOS: pide el directorio
+		resp["perfiles"], resp["cursor_perfiles"] = desde(h.perfiles, s.CursorPerfiles)
+		resp["usuarios"], resp["cursor_usuarios"] = desde(h.usuarios, s.CursorUsuarios)
+		if len(s.Rechazos) > 2 {
+			h.rechazosDir = s.Rechazos
+		}
+	}
 	nuevas, max := []*orden{}, cursor
 	for _, o := range h.ordenes {
 		if o.Seq > cursor {
@@ -113,10 +148,11 @@ func (h *host) sync(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	cancelar := h.cancelar
-	json.NewEncoder(w).Encode(map[string]any{
-		"cursor": strconv.Itoa(max), "ordenes": nuevas, "cancelar": cancelar, "ack": ack, "ack_turnos": ackTurnos,
-		"intervalo_seg": h.intervalo, "hora_host": time.Now().UTC(),
-	})
+	for k, v := range map[string]any{"cursor": strconv.Itoa(max), "ordenes": nuevas, "cancelar": cancelar, "ack": ack, "ack_turnos": ackTurnos,
+		"intervalo_seg": h.intervalo, "hora_host": time.Now().UTC()} {
+		resp[k] = v
+	}
+	json.NewEncoder(w).Encode(resp)
 }
 
 func (h *host) admin(w http.ResponseWriter, r *http.Request) {
@@ -139,12 +175,25 @@ func (h *host) admin(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/admin/cancelar/"):
 		h.cancelar = append(h.cancelar, strings.TrimPrefix(r.URL.Path, "/admin/cancelar/"))
 		fmt.Fprintln(w, "ok")
+	case r.Method == http.MethodPost && (r.URL.Path == "/admin/perfiles" || r.URL.Path == "/admin/usuarios"):
+		// publica un perfil ({nombre,permisos,version}) o un usuario ({id,nombre,perfil,activo,version,pin}) del BOS simulado
+		var raw json.RawMessage
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&raw); err != nil || len(raw) < 2 {
+			http.Error(w, "json", 400)
+			return
+		}
+		if r.URL.Path == "/admin/perfiles" {
+			h.perfiles = append(h.perfiles, item{len(h.perfiles) + 1, raw})
+		} else {
+			h.usuarios = append(h.usuarios, item{len(h.usuarios) + 1, raw})
+		}
+		fmt.Fprintln(w, "ok")
 	case r.Method == http.MethodGet && r.URL.Path == "/admin/estado":
 		cerrados := []json.RawMessage{}
 		for _, id := range h.ordenTurnos {
 			cerrados = append(cerrados, h.turnos[id])
 		}
-		json.NewEncoder(w).Encode(map[string]any{"ordenes": h.ordenes, "turnos_cerrados": cerrados, "turnos_abiertos": h.abiertos,
+		json.NewEncoder(w).Encode(map[string]any{"ordenes": h.ordenes, "turnos_cerrados": cerrados, "turnos_abiertos": h.abiertos, "directorio_rechazos": h.rechazosDir,
 			"ultima_solicitud": h.ultimaSol, "hace_seg": int(time.Since(h.ultimaVez).Seconds())})
 	default:
 		http.NotFound(w, r)

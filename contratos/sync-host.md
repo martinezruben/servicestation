@@ -100,7 +100,10 @@ El BOS administra usuarios, roles y PIN; el POS los aplica (`docs/USUARIOS_BOS.m
 ```
 - Solo se envían los usuarios que pueden entrar a esa estación; los **permisos son del perfil** (nombres únicos en toda la cadena); el usuario solo trae el nombre de su perfil. El POS guarda un perfil solo si su `version` es mayor que la que tiene (idempotente).
 - `pin.idx` = `HMAC-SHA256(secreto_de_la_cadena, PIN)` en hexadecimal; el PIN nunca viaja. `version` sube con cada reset o cambio.
-- `activo: false` cierra las sesiones del usuario en el POS.
+- `activo: false` cierra las sesiones del usuario en el POS; un `pin.idx` distinto también las cierra.
+- Los nombres de perfil se comparan sin distinguir mayúsculas (el POS los guarda en mayúsculas). El POS pide el directorio solo si manda `catalogo_permisos`; el host debe contestar siempre `cursor_perfiles` y `cursor_usuarios`.
+- El POS aplica primero los perfiles y luego los usuarios, y avanza los cursores solo tras aplicarlos. Lo que no pudo aplicar por datos (nombre/PIN repetido, usuario nuevo sin PIN) vuelve al host en `"directorio_rechazos": [{"id","motivo"}]`.
+- Simulador: `POST /admin/perfiles` y `POST /admin/usuarios` publican elementos; se entregan por cursor.
 - `ack_pin.aceptado: false` (la versión base ya no es vigente, o el PIN lo usa otro usuario): el POS descarta su cambio o pide uno nuevo.
 - Todo es idempotente por `id` + `version`.
 

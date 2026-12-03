@@ -80,6 +80,7 @@ func (s *Sesion) ListaPermisos() []Permiso {
 
 type Servicio struct {
 	db          *sql.DB
+	ModoBOS     bool // usuarios/perfiles/PIN los administra el BOS (docs/USUARIOS_BOS.md)
 	secreto     []byte
 	Ahora       func() time.Time
 	Inactividad time.Duration // sesión sin uso
@@ -151,6 +152,9 @@ func Nuevo(db *sql.DB) (*Servicio, error) {
 			string(perfil), jsonPermisos(Permisos(perfil)), time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 			return nil, err
 		}
+	}
+	if err := migrarUsuarios(db); err != nil {
+		return nil, err
 	}
 	var v string
 	err := db.QueryRow(`SELECT valor FROM config_acceso WHERE clave='secreto_pin'`).Scan(&v)
@@ -428,6 +432,9 @@ func (s *Servicio) CambiarPIN(ses *Sesion, actual, nuevo string) error {
 // ---------- usuarios ----------
 
 func (s *Servicio) CrearUsuario(actor *Sesion, nombre string, perfil Perfil, pin string) (*Usuario, error) {
+	if s.ModoBOS {
+		return nil, ErrGestionadoBOS
+	}
 	if !actor.Tiene(UsuariosAdministrar) {
 		return nil, ErrSinPermiso
 	}
@@ -477,6 +484,9 @@ func leerUsuario(e ejecutor, id string) (*Usuario, error) {
 }
 
 func (s *Servicio) ActualizarUsuario(actor *Sesion, id string, c Cambios) (*Usuario, error) {
+	if s.ModoBOS {
+		return nil, ErrGestionadoBOS
+	}
 	if !actor.Tiene(UsuariosAdministrar) {
 		return nil, ErrSinPermiso
 	}
@@ -533,6 +543,9 @@ func (s *Servicio) ActualizarUsuario(actor *Sesion, id string, c Cambios) (*Usua
 
 // ResetPIN asigna un PIN temporal: el usuario debe cambiarlo al entrar. El asistente solo puede con operarios.
 func (s *Servicio) ResetPIN(actor *Sesion, id, pin string) error {
+	if s.ModoBOS {
+		return ErrGestionadoBOS
+	}
 	if !actor.Tiene(UsuariosResetPIN) {
 		return ErrSinPermiso
 	}
@@ -711,6 +724,9 @@ func (s *Servicio) DesbloquearTerminal(actor *Sesion, id string) error {
 
 // PrimerGerente crea el gerente inicial con un PIN temporal aleatorio. Solo funciona si no hay usuarios.
 func (s *Servicio) PrimerGerente(nombre string) (string, error) {
+	if s.ModoBOS {
+		return "", ErrGestionadoBOS
+	}
 	nombre = strings.TrimSpace(nombre)
 	if n := len([]rune(nombre)); n < 2 || n > 60 {
 		return "", ErrNombre
