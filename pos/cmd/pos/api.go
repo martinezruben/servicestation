@@ -11,6 +11,7 @@ import (
 
 	"estacion/pos/internal/acceso"
 	"estacion/pos/internal/almacen"
+	"estacion/pos/internal/reporte"
 	"estacion/pos/internal/servicio"
 	"estacion/pos/internal/venta"
 )
@@ -555,6 +556,36 @@ func nuevaAPI(svc *servicio.Servicio, acc *acceso.Servicio) http.Handler {
 			return
 		}
 		responder(w, 200, tu)
+	}))
+	// Reporte imprimible (texto a 32 columnas). {id} puede ser "actual": el turno abierto del usuario (parcial).
+	mux.HandleFunc("GET /v1/turnos/{id}/reporte", a.protegido("", false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		var tu *almacen.Turno
+		var err error
+		if id := r.PathValue("id"); id == "actual" {
+			tu, err = svc.TurnoActual(ses.Usuario.ID)
+		} else {
+			tu, err = svc.Turno(id)
+			if err == nil && tu.Operador != ses.Usuario.ID && !ses.Tiene(acceso.ReportesTurno) {
+				err = almacen.ErrNoExiste // el turno de otro no se revela
+			}
+		}
+		if err != nil {
+			fallo(w, err)
+			return
+		}
+		nombre := tu.Operador
+		if tu.Operador == ses.Usuario.ID {
+			nombre = ses.Usuario.Nombre
+		} else if us, err := a.acc.Usuarios(ses); err == nil {
+			for _, u := range us {
+				if u.ID == tu.Operador {
+					nombre = u.Nombre
+				}
+			}
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Write([]byte(reporte.Turno(tu, nombre, "", reporte.Zona())))
 	}))
 	mux.HandleFunc("GET /v1/huerfanas", a.protegido(acceso.HuerfanasResolver, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
 		q := r.URL.Query()

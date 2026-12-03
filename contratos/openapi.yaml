@@ -230,6 +230,19 @@ paths:
         '400': {description: "Motivo no válido o nota vacía"}
         '404': {description: "No existe"}
         '409': {description: "Ya estaba resuelta"}
+  /v1/turnos/{id}/reporte:
+    get:
+      summary: "Reporte de turno imprimible (texto plano, 32 columnas para la impresora de 58 mm)"
+      description: |
+        `id` puede ser `actual`: el turno abierto del usuario (sale marcado PARCIAL). Un turno ajeno solo lo ve quien
+        tiene reportes.turno (asistente, gerente); para los demás responde 404. Incluye total por forma de pago y por
+        surtidor, efectivo esperado/contado/diferencia y las caras con diferencia de totalizador. Imprimirlo es cosa
+        de la terminal.
+      security: [{sesion: []}]
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses:
+        '200': {description: "Texto", content: {text/plain: {schema: {type: string}}}}
+        '404': {description: "No existe, no tiene turno abierto o es de otro operario"}
   /v1/turnos/{id}/caras:
     put:
       summary: "Cambiar los surtidores de un turno abierto ajeno (permiso turnos.asignar)"
