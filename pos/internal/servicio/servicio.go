@@ -531,3 +531,17 @@ func (s *Servicio) reconciliar(c fcc.Conector) {
 	}
 	s.log.Info("reconciliación completa", "transacciones", len(trx), "pendientes", len(pend))
 }
+
+// TurnoActual es el turno abierto del operador (se abre con su primera venta).
+func (s *Servicio) TurnoActual(operador string) (*almacen.Turno, error) {
+	return s.alm.TurnoAbierto(operador)
+}
+
+// CerrarTurno cuadra el efectivo contado contra las ventas cobradas en efectivo y cierra el turno.
+func (s *Servicio) CerrarTurno(operador string, efectivoContado float64) (*almacen.Turno, error) {
+	return s.alm.CerrarTurno(operador, efectivoContado)
+}
+
+func (s *Servicio) Turnos(operador string, limite int) ([]*almacen.Turno, error) {
+	return s.alm.Turnos(operador, limite)
+}

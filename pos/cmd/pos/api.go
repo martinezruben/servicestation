@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -50,12 +51,12 @@ func fallo(w http.ResponseWriter, err error) {
 		code = http.StatusUnauthorized
 	case errors.Is(err, acceso.ErrSinPermiso):
 		code = http.StatusForbidden
-	case errors.Is(err, acceso.ErrNoExiste), errors.Is(err, almacen.ErrNoExiste):
+	case errors.Is(err, acceso.ErrNoExiste), errors.Is(err, almacen.ErrNoExiste), errors.Is(err, almacen.ErrSinTurno):
 		code = http.StatusNotFound
 	case errors.Is(err, acceso.ErrPINEnUso), errors.Is(err, acceso.ErrNombreEnUso), errors.Is(err, acceso.ErrAutoModificacion),
 		errors.Is(err, almacen.ErrCaraOcupada), errors.Is(err, servicio.ErrEstado), errors.As(err, &et):
 		code = http.StatusConflict
-	case errors.Is(err, servicio.ErrOrdenEstado), errors.Is(err, almacen.ErrTransicionOrden):
+	case errors.Is(err, servicio.ErrOrdenEstado), errors.Is(err, almacen.ErrTransicionOrden), errors.Is(err, almacen.ErrTurnoPendiente), errors.Is(err, almacen.ErrTurnoCerrado):
 		code = http.StatusConflict
 	case errors.Is(err, servicio.ErrFCCDesconectado):
 		code = http.StatusServiceUnavailable
@@ -463,6 +464,42 @@ func nuevaAPI(svc *servicio.Servicio, acc *acceso.Servicio) http.Handler {
 			return
 		}
 		responder(w, 200, aJSON(v))
+	}))
+	mux.HandleFunc("GET /v1/turnos/actual", a.protegido("", false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		t, err := svc.TurnoActual(ses.Usuario.ID)
+		if err != nil {
+			fallo(w, err)
+			return
+		}
+		responder(w, 200, t)
+	}))
+	mux.HandleFunc("POST /v1/turnos/actual/cierre", a.protegido(acceso.VentaCobrar, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		var p struct {
+			EfectivoContado *float64 `json:"efectivo_contado"`
+		}
+		if !leerJSON(w, r, &p) {
+			return
+		}
+		if p.EfectivoContado == nil || *p.EfectivoContado < 0 || *p.EfectivoContado > 1e9 || math.IsNaN(*p.EfectivoContado) {
+			responder(w, 400, map[string]string{"error": "efectivo_contado es obligatorio y no puede ser negativo"})
+			return
+		}
+		t, err := svc.CerrarTurno(ses.Usuario.ID, *p.EfectivoContado)
+		if err != nil {
+			fallo(w, err)
+			return
+		}
+		responder(w, 200, t)
+	}))
+	mux.HandleFunc("GET /v1/turnos", a.protegido(acceso.ReportesTurno, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		q := r.URL.Query()
+		lim, _ := strconv.Atoi(q.Get("limite"))
+		ts, err := svc.Turnos(q.Get("operador"), lim)
+		if err != nil {
+			fallo(w, err)
+			return
+		}
+		responder(w, 200, map[string]any{"turnos": ts})
 	}))
 	return mux
 }

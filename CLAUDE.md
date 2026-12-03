@@ -42,7 +42,7 @@ Dueño: Ruben (Santo Domingo). Idioma de trabajo: **español**. Respuestas corta
 
 ## Pendiente
 1. (Resuelto: carreras en el simulador corregidas.) Ruben corre en el laboratorio `bin/sonda -host 192.168.1.20 -modo fdc` (solo lectura: GetFuelPrices, GetFuelSaleTrxDetails) y, opcional, `-escribir-precio 3=1.5 -restaurar 3=999.9` (sonda v9: espera respuestas por RequestID, prueba la forma IFSF de ChangeFuelPrice y siempre restaura; exige `-restaurar`; para dejar el precio en 999.9: `-escribir-precio 3=999.9 -restaurar 3=999.9`) y manda `sonda.log`.
-2. Cierre de turno por operador (efectivo cuadrado contra ventas).
+2. Cierre de turno por operador: **hecho** (se abre con la primera venta; `POST /v1/turnos/actual/cierre` cuadra el efectivo contado contra las ventas CERRADA en efectivo y bloquea si hay ventas sin terminar). Falta: bloquear por transacciones huérfanas (necesita flujo para resolverlas), cierre de lote del terminal de tarjetas, cierre de día y reporte impreso.
 3. Cancelar autorizaciones sin usar: `DELETE /v1/ventas/{id}` y estado CANCELANDO ya existen y retienen la cara; falta el comando que anula la autorización en el Fusion (`Conector.Cancelar`, pregunta 19 a Wayne).
 4. Probar surtidores reales/simulados en el lazo; ajustar formatos.
 5. Configurar el Fusion de laboratorio: autoservicio, pesos, precios, tanques.

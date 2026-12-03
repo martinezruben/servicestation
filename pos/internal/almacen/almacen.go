@@ -146,6 +146,9 @@ func Abrir(ruta string) (*Almacen, error) {
 	if _, err := db.Exec(esquema); err != nil {
 		return nil, err
 	}
+	if err := migrarTurnos(db); err != nil {
+		return nil, err
+	}
 	return &Almacen{db: db}, nil
 }
 
@@ -175,8 +178,16 @@ func leer(r escaner) (*Venta, error) {
 // Crear inserta la venta reservando la cara. Si el request_id ya existe devuelve la existente (idempotencia).
 func (a *Almacen) Crear(v *Venta) (*Venta, bool, error) {
 	n := ahora()
-	_, err := a.db.Exec(`INSERT INTO ventas(id,request_id,cara,producto,forma_pago,monto_pedido,estado,token,operador,terminal,creada,actualizada) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
-		v.ID, v.RequestID, v.Cara, v.Producto, v.FormaPago, v.MontoPedido, string(venta.Creada), v.Token, v.Operador, v.Terminal, n, n)
+	turno := ""
+	if v.Operador != "" {
+		t, err := a.TurnoDe(v.Operador, v.Terminal)
+		if err != nil {
+			return nil, false, err
+		}
+		turno = t.ID
+	}
+	_, err := a.db.Exec(`INSERT INTO ventas(id,request_id,cara,producto,forma_pago,monto_pedido,estado,token,operador,terminal,turno_id,creada,actualizada) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		v.ID, v.RequestID, v.Cara, v.Producto, v.FormaPago, v.MontoPedido, string(venta.Creada), v.Token, v.Operador, v.Terminal, turno, n, n)
 	if err != nil {
 		msg := err.Error()
 		if strings.Contains(msg, "request_id") {

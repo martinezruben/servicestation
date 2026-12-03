@@ -194,6 +194,46 @@ paths:
         '404': {description: "No existe o es de otro operario"}
         '409': {description: "La venta no está en un estado cobrable"}
         '503': {description: "Fusion sin conexión"}
+  /v1/turnos/actual:
+    get:
+      summary: "Turno abierto del usuario con el cuadre en vivo"
+      description: "El turno se abre solo con la primera venta del operador. 404 si no tiene uno abierto."
+      security: [{sesion: []}]
+      responses:
+        '200': {description: "Turno", content: {application/json: {schema: {$ref: '#/components/schemas/Turno'}}}}
+        '404': {description: "Sin turno abierto"}
+  /v1/turnos/actual/cierre:
+    post:
+      summary: "Cerrar el turno propio contra el efectivo contado (permiso venta.cobrar)"
+      description: |
+        Esperado = suma de las ventas CERRADA en efectivo del turno. Diferencia = contado − esperado (negativo = faltante).
+        El cuadre queda congelado. Si hay ventas sin terminar (ni CERRADA, ni CANCELADA, ni FALLIDA): 409.
+        Las transacciones huérfanas del Fusion aún no bloquean el cierre (falta el flujo para resolverlas).
+      security: [{sesion: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [efectivo_contado]
+              properties:
+                efectivo_contado: {type: number, minimum: 0}
+      responses:
+        '200': {description: "Turno CERRADO", content: {application/json: {schema: {$ref: '#/components/schemas/Turno'}}}}
+        '400': {description: "efectivo_contado falta o es negativo"}
+        '404': {description: "Sin turno abierto"}
+        '409': {description: "Hay ventas sin terminar"}
+  /v1/turnos:
+    get:
+      summary: "Turnos recientes, el más nuevo primero (permiso reportes.turno)"
+      security: [{sesion: []}]
+      parameters:
+        - {name: operador, in: query, schema: {type: string}, description: "Id de usuario; vacío = todos"}
+        - {name: limite, in: query, schema: {type: integer, default: 20, maximum: 100}}
+      responses:
+        '200': {description: "Lista", content: {application/json: {schema: {type: object, properties: {turnos: {type: array, items: {$ref: '#/components/schemas/Turno'}}}}}}}
+        '403': {description: "Sin permiso"}
   /v1/ventas/{id}/reimpresion:
     post:
       summary: "PENDIENTE (no implementado, hoy responde 404): reimprimir, enviar por correo o generar QR"
@@ -312,6 +352,22 @@ components:
         enviada: {type: string, format: date-time}
         aplicada: {type: string, format: date-time}
         atraso_seg: {type: integer, description: "Segundos después de su hora a que se aplicó (solo si hubo atraso)"}
+    Turno:
+      type: object
+      properties:
+        id: {type: string}
+        operador: {type: string}
+        terminal: {type: string}
+        estado: {type: string, enum: [ABIERTO, CERRADO]}
+        abierto: {type: string, format: date-time}
+        cerrado: {type: string, format: date-time}
+        ventas: {type: integer, description: "Ventas CERRADA del turno"}
+        canceladas: {type: integer, description: "Ventas CANCELADA o FALLIDA"}
+        total: {type: number}
+        por_pago: {type: object, additionalProperties: {type: number}, description: "Total de ventas CERRADA por forma de pago"}
+        efectivo_esperado: {type: number}
+        efectivo_contado: {type: number, description: "Solo en turnos cerrados"}
+        diferencia: {type: number, description: "contado − esperado; negativo = faltante"}
     Venta:
       type: object
       properties:
