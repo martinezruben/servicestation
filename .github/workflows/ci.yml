@@ -46,3 +46,22 @@ jobs:
           validate(yaml.safe_load(open("contratos/openapi.yaml")))
           print("openapi.yaml válido")
           PY
+
+  ui-panel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: pos/go.mod
+          cache-dependency-path: pos/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Pruebas de interfaz del panel (Playwright)
+        run: |
+          # Chrome del runner: evita descargar navegadores y depender de que Playwright soporte esta distribución
+          export PW_CHROME="$(command -v google-chrome || command -v chromium || true)"
+          echo "Navegador: ${PW_CHROME:-ninguno (se descarga chromium)}"
+          make ui-panel

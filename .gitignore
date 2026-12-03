@@ -7,3 +7,4 @@
 *.db-*
 *.log
 sonda.log
+node_modules/

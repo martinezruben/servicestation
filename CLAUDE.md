@@ -16,7 +16,7 @@ Dueño: Ruben (Santo Domingo). Idioma de trabajo: **español**. Respuestas corta
 - `pos/internal/`: `fdc` (cliente), `venta` (estados), `almacen` (SQLite), `servicio` (lógica y reconciliación), `acceso` (usuarios, perfiles, terminales, sesiones), `fcc` (interfaz neutral `Conector`), `router` (Message Router, solo transporte).
 
 ## Comandos
-- Pruebas: `make test` (usa `-race`). Extremo a extremo del modo BOS (binario real del POS contra `sim-host`, sin Fusion): `make e2e-bos`. Compilar: `make build` (deja binarios en `bin/`).
+- Pruebas: `make test` (usa `-race`). Interfaz del panel: `make ui-panel`. Extremo a extremo del modo BOS (binario real del POS contra `sim-host`, sin Fusion): `make e2e-bos`. Compilar: `make build` (deja binarios en `bin/`).
 - POS + host simulado: `bin/sim-host -clave k1`; `bin/pos ... -host-url http://127.0.0.1:9000 -host-clave-archivo clave -host-secreto-pin-archivo secreto -estacion EST01` (el secreto de PIN de la cadena, ≥16 bytes, es obligatorio con `-host-url`).
 - POS contra simulador: `bin/sim-fcc -escuchar 127.0.0.1:4710` y `bin/pos -fcc 127.0.0.1:4710 -db prueba.db`.
 - Instalar: `bin/pos admin primer-gerente -nombre X` y `bin/pos admin nueva-terminal -nombre N -tipo pista|caja|panel`.
@@ -24,11 +24,11 @@ Dueño: Ruben (Santo Domingo). Idioma de trabajo: **español**. Respuestas corta
 ## Panel (`/panel/`)
 - Se abre en `http://<pos>:8080/panel/` (la raíz redirige). Es una terminal tipo `panel`: la primera vez pide la **clave de la terminal** (`pos admin nueva-terminal -tipo panel`; queda en `localStorage`) y luego el PIN (el token vive en `sessionStorage`). PIN temporal → pantalla de cambio.
 - Secciones según permisos: Tablero (caras en vivo por sondeo cada 2 s, ventas en curso, chips Fusion/Modo BOS), Ventas (filtros), Turnos (mi turno, reporte 58 mm, turnos recientes, huérfanas con resolución), Precios (cambio → orden al Fusion), Accesos (usuarios y terminales de solo lectura; desbloqueo local).
-- Tablero: clic en una cara abre el contexto (venta actual con lecturas y últimas ventas, solo lectura); "Por cobrar" sale de las ventas COLGADA/COBRANDO.
-- Diseño: sigue el canvas de diseño de Ruben (tema oscuro con vidrio, barra superior, riel lateral, caras con colores por estado). Del diseño solo están con datos reales Tablero (caras), Ventas, Turnos, Precios y Accesos; tanques, lecturas, sync, reportes, config, "Paro total" y preautorizar/cobrar desde el panel faltan (la API aún no los da).
+- Tablero: clic en una cara abre el contexto (venta actual con lecturas y últimas ventas) con acciones: preautorizar (monto fijo u otro + forma de pago, `request_id` estable para reintentar), cobrar ventas COLGADA y detener (DELETE) las AUTORIZADA/ABIERTA; permisos `venta.crear`/`venta.cobrar` y turno abierto los valida el POS. Faltan hold, bloquear cara, paro total y reimprimir (sin comando verificado en el Fusion / sin impresión); "Por cobrar" sale de las ventas COLGADA/COBRANDO.
+- Diseño: sigue el canvas de diseño de Ruben (tema oscuro con vidrio, barra superior, riel lateral, caras con colores por estado). Con datos reales: Tablero (caras, contexto, acciones, alertas derivadas), Ventas, Turnos, Precios, Lecturas (`GET /v1/totales`, `reportes.turno`), Sync (`GET /v1/sync`: estado de la sincronización con el host, `reportes.turno`), Config (`GET /v1/configuracion`, solo lectura, `config.editar`) y Accesos. Faltan tanques (TG), reportes, "Paro total", hold, bloquear cara y reimprimir (sin comando verificado en el Fusion / sin impresión).
 - Tiempo real: el tablero abre `/v1/eventos` con un ticket de un solo uso (`POST /v1/eventos/ticket`, 30 s; el navegador no puede mandar `X-Terminal-Key`); cada evento dispara una lectura, sondeo de respaldo cada 10 s y, si cae el socket, cada 2 s con reintentos. Chip "En vivo"/"Sondeo".
 - Sin dependencias ni paso de compilación; todo texto de la API entra con `textContent`; CSP estricta (`default-src 'self'`, sin inline). El ticket nunca vale como sesión en otra ruta.
-- Probado con Playwright (escritorio y móvil) contra `bin/pos` + `bin/sim-fcc`; sin pruebas automáticas de UI en el repo (solo que se sirve con sus cabeceras).
+- Pruebas de interfaz: `make ui-panel` (`herramientas/ui-panel/`: Playwright 1.57 contra `bin/pos` + `bin/sim-fcc`, puertos 24710 y 28080; login con PIN temporal, tablero en vivo, preautorizar/cobrar, vistas, móvil sin desborde, sin errores de consola/CSP). En CI es el job `ui-panel`. Local sin instalar: `PW_NO_INSTALL=1 NODE_PATH=$(npm root -g) make ui-panel`. Ojo: una sola sesión por terminal; la prueba usa el token de la propia página, no abre otra sesión.
 
 ## Flujo
 `main` protegida; todo por PR con CI verde (ver CONTRIBUTING.md). Nunca subir PIN, claves `tk_`, `.db` ni logs reales.

@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync"
 	"time"
 
 	"estacion/pos/internal/acceso"
@@ -63,6 +64,10 @@ type Cliente struct {
 	intervalo   time.Duration
 	fallos      int
 	ultimoErr   string
+
+	emu           sync.Mutex // protege lo que lee Estado()
+	ultimoOK      time.Time
+	ultimoIntento time.Time
 }
 
 // Nuevo valida la configuración. Una URL http solo se acepta hacia localhost (la clave viajaría en claro).
@@ -353,7 +358,9 @@ func (c *Cliente) Ciclo(ctx context.Context) error {
 		}
 	}
 	if r.IntervaloSeg >= 5 && r.IntervaloSeg <= 3600 {
+		c.emu.Lock()
 		c.intervalo = time.Duration(r.IntervaloSeg) * time.Second
+		c.emu.Unlock()
 	}
 	if !r.HoraHost.IsZero() {
 		if d := time.Since(r.HoraHost); d > time.Minute || d < -time.Minute {
@@ -367,10 +374,18 @@ func (c *Cliente) Ciclo(ctx context.Context) error {
 func (c *Cliente) Ejecutar(ctx context.Context) {
 	for {
 		err := c.Ciclo(ctx)
+		c.emu.Lock()
+		c.ultimoIntento = time.Now()
+		if err == nil {
+			c.ultimoOK = c.ultimoIntento
+		}
+		c.emu.Unlock()
 		espera := c.intervalo // después del ciclo: el host puede haberlo cambiado
 		if err != nil {
+			c.emu.Lock()
 			c.fallos++
 			c.ultimoErr = err.Error()
+			c.emu.Unlock()
 			espera = min(c.intervalo<<min(c.fallos, 4), 5*time.Minute)
 			if c.fallos == 1 || c.fallos%10 == 0 {
 				c.log.Warn("sincronización con el host falló", "err", err, "fallos", c.fallos)
@@ -379,7 +394,9 @@ func (c *Cliente) Ejecutar(ctx context.Context) {
 			if c.fallos > 0 {
 				c.log.Info("sincronización con el host restablecida")
 			}
+			c.emu.Lock()
 			c.fallos, c.ultimoErr = 0, ""
+			c.emu.Unlock()
 		}
 		select {
 		case <-ctx.Done():
@@ -387,4 +404,42 @@ func (c *Cliente) Ejecutar(ctx context.Context) {
 		case <-time.After(espera):
 		}
 	}
+}
+
+// Estado es lo que el panel muestra de la sincronización con el host maestro.
+type Estado struct {
+	Activo             bool       `json:"activo"`
+	Host               string     `json:"host,omitempty"` // solo el nombre del host, nunca la clave
+	UltimoOK           *time.Time `json:"ultimo_ok,omitempty"`
+	UltimoIntento      *time.Time `json:"ultimo_intento,omitempty"`
+	Fallos             int        `json:"fallos"`
+	UltimoError        string     `json:"ultimo_error,omitempty"`
+	TurnosPendientes   int        `json:"turnos_pendientes"`
+	ReportesPendientes int        `json:"reportes_pendientes"`
+	IntervaloSeg       int        `json:"intervalo_seg"`
+}
+
+// Estado devuelve una foto de la sincronización; es seguro llamarla mientras corre Ejecutar.
+func (c *Cliente) Estado() Estado {
+	c.emu.Lock()
+	e := Estado{Activo: true, Fallos: c.fallos, UltimoError: c.ultimoErr, IntervaloSeg: int(c.intervalo / time.Second)}
+	if !c.ultimoOK.IsZero() {
+		t := c.ultimoOK
+		e.UltimoOK = &t
+	}
+	if !c.ultimoIntento.IsZero() {
+		t := c.ultimoIntento
+		e.UltimoIntento = &t
+	}
+	c.emu.Unlock()
+	if u, err := url.Parse(c.cfg.URL); err == nil {
+		e.Host = u.Host
+	}
+	if ts, err := c.alm.TurnosParaSync(1000); err == nil {
+		e.TurnosPendientes = len(ts)
+	}
+	if rs, err := c.alm.ReportesPendientes(1000); err == nil {
+		e.ReportesPendientes = len(rs)
+	}
+	return e
 }

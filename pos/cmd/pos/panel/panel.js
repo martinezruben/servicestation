@@ -167,6 +167,9 @@ const VISTAS = [
   { id: 'ventas', ico: '☰', titulo: 'Ventas', ver: () => true, f: vistaVentas },
   { id: 'turnos', ico: '◔', titulo: 'Turnos', ver: () => true, f: vistaTurnos },
   { id: 'precios', ico: '$', titulo: 'Precios', ver: () => true, f: vistaPrecios },
+  { id: 'lecturas', ico: '⛽', titulo: 'Lecturas', ver: () => tiene('reportes.turno'), f: vistaLecturas },
+  { id: 'sync', ico: '⇄', titulo: 'Sync', ver: () => tiene('reportes.turno'), f: vistaSync },
+  { id: 'config', ico: '⚙', titulo: 'Config', ver: () => tiene('config.editar'), f: vistaConfig },
   { id: 'accesos', ico: '⚿', titulo: 'Accesos', ver: () => tiene('usuarios.ver') || tiene('terminales.ver'), f: vistaAccesos },
 ];
 
@@ -183,6 +186,7 @@ function armarMarco() {
     h('button', { type: 'button', 'aria-current': S.vista === v.id ? 'page' : false, onclick: () => { S.vista = v.id; pintarTabs(); abrirVista(); } },
       h('span', { class: 'ico', 'aria-hidden': 'true' }, v.ico), v.titulo)));
   pintarTabs();
+  S.ir = id => { S.vista = id; pintarTabs(); abrirVista(); };
   const reloj = h('span', { class: 'reloj' }, '');
   const tic = () => { reloj.textContent = new Date().toLocaleTimeString('es-DO', { timeZone: 'America/Santo_Domingo', hour: '2-digit', minute: '2-digit', hour12: false }); };
   tic(); setInterval(tic, 15000);
@@ -230,18 +234,65 @@ function infoCara(c, porCobrar) {
 }
 const LEYENDA = [['Libre', 'libre'], ['Llamando', 'llamando'], ['Autorizada', 'autorizada'], ['Despachando', 'despachando'], ['En pausa', 'pausa'], ['Por cobrar', 'cobrar'], ['Bloqueada', 'bloqueada'], ['Sin comunicación', 'sin']];
 function vistaTablero(main) {
-  const zona = h('div'); const venActivas = h('div'); const ctx = h('aside', { class: 'contexto', 'aria-label': 'Detalle de la cara' });
-  const izq = h('div', { class: 'col-caras' }, h('h1', null, 'Caras'), h('div', { class: 'leyenda' }, LEYENDA.map(l => h('span', { class: l[1] }, l[0]))), zona, h('h2', null, 'Ventas en curso'), venActivas);
+  const zona = h('div'); const venActivas = h('div'); const alertas = h('div', { class: 'alertas' }); const ctx = h('aside', { class: 'contexto', 'aria-label': 'Detalle de la cara' });
+  const izq = h('div', { class: 'col-caras' }, h('h1', null, 'Caras'), h('div', { class: 'leyenda' }, LEYENDA.map(l => h('span', { class: l[1] }, l[0]))), zona, h('h2', null, 'Ventas en curso'), venActivas, h('h2', null, 'Alertas activas'), alertas);
   main.append(h('div', { class: 'tablero' }, izq, ctx));
-  let caras = [], sel = S.caraSel || 0, hist = [], porCobrar = new Set();
+  let caras = [], sel = S.caraSel || 0, hist = [], porCobrar = new Set(), ultimaFirma = '';
   const FIN = ['CERRADA', 'CANCELADA', 'FALLIDA'];
   const dato = (k, v) => h('div', { class: 'dato-ctx' }, h('div', { class: 'k' }, k), h('div', { class: 'v' }, v));
+  // ---- acciones (usan la API de ventas; el turno y los permisos los valida el POS) ----
+  const accion = { monto: 1000, pago: 'efectivo', libre: '', reqId: null, msg: null, trabajando: false };
+  const nuevoId = () => (crypto.randomUUID ? crypto.randomUUID() : 'p-' + Date.now() + '-' + Math.random().toString(16).slice(2));
+  async function ejecutar(fn) {
+    if (accion.trabajando) return;
+    accion.trabajando = true; accion.msg = null; pintarContexto();
+    const r = await fn();
+    accion.trabajando = false;
+    accion.msg = r.ok ? { k: 'ok-banda', t: 'Hecho.' } : { k: 'error-banda', t: msgError(r) };
+    if (r.ok) accion.reqId = null;
+    await leerTablero();
+  }
+  const chipSel = (txt, activo, f) => h('button', { type: 'button', class: 'opcion' + (activo ? ' on' : ''), 'aria-pressed': activo ? 'true' : 'false', onclick: f }, txt);
+  function accionesCara(c, activas) {
+    const partes = [];
+    const puedeCrear = tiene('venta.crear'), puedeCobrar = tiene('venta.cobrar');
+    if (puedeCrear && c.disponible) {
+      const monto = accion.libre !== '' ? Number(accion.libre) : accion.monto;
+      const valido = monto > 0 && monto <= 100000;
+      const campo = h('input', { type: 'number', min: 1, max: 100000, placeholder: 'Otro monto', value: accion.libre, 'aria-label': 'Otro monto en pesos',
+        oninput: e => { accion.libre = e.target.value; const m = Number(accion.libre || accion.monto); const ok = m > 0 && m <= 100000; boton.disabled = !ok || accion.trabajando; boton.textContent = 'Autorizar RD$ ' + fmtDinero(ok ? m : 0) + ' · ' + accion.pago; } });
+      const boton = h('button', { class: 'btn primario', type: 'button', disabled: !valido || accion.trabajando,
+        onclick: () => { if (!accion.reqId) accion.reqId = nuevoId(); const m = accion.libre !== '' ? Number(accion.libre) : accion.monto;
+          ejecutar(() => api('POST', '/ventas', { request_id: accion.reqId, cara: c.cara, forma_pago: accion.pago, monto: m })); } },
+        'Autorizar RD$ ' + fmtDinero(valido ? monto : 0) + ' · ' + accion.pago);
+      partes.push(h('div', { class: 'accion' }, h('div', { class: 'k' }, 'Preautorizar'),
+        h('div', { class: 'opciones' }, [500, 1000, 2000, 5000].map(m => chipSel('RD$ ' + m.toLocaleString('es-DO'), accion.libre === '' && accion.monto === m, () => { accion.monto = m; accion.libre = ''; pintarContexto(); })), campo),
+        h('div', { class: 'opciones' }, ['efectivo', 'tarjeta', 'credito', 'flota'].map(p => chipSel(p === 'credito' ? 'crédito' : p, accion.pago === p, () => { accion.pago = p; pintarContexto(); }))),
+        boton));
+    }
+    if (puedeCobrar) for (const v of activas.filter(x => x.estado === 'COLGADA')) {
+      partes.push(h('div', { class: 'accion' }, h('div', { class: 'k' }, 'Cobrar venta'),
+        h('button', { class: 'btn primario', type: 'button', disabled: accion.trabajando, onclick: () => ejecutar(() => api('POST', '/ventas/' + v.id + '/cobro')) },
+          'Cobrar RD$ ' + fmtDinero(v.monto) + ' · ' + (v.forma_pago || ''))));
+    }
+    if (puedeCrear) for (const v of activas.filter(x => ['AUTORIZADA', 'ABIERTA'].includes(x.estado))) {
+      partes.push(h('div', { class: 'accion' }, h('button', { class: 'btn peligro', type: 'button', disabled: accion.trabajando,
+        onclick: () => ejecutar(() => api('DELETE', '/ventas/' + v.id)) }, 'Detener venta (cancelar autorización)')));
+    }
+    if (accion.msg) partes.push(banda(accion.msg.k, accion.msg.t));
+    partes.push(h('p', { class: 'nota' }, 'Hold, bloquear cara y reimprimir se activan cuando el Fusion confirme esos comandos y exista la impresión.'));
+    return h('div', { class: 'acciones' }, partes);
+  }
   function pintarContexto() {
     const c = caras.find(x => x.cara === sel);
-    if (!c) { ctx.replaceChildren(vacio('Elige una cara para ver su venta.')); return; }
+    if (!c) { ultimaFirma = ''; ctx.replaceChildren(vacio('Elige una cara para ver su venta.')); return; }
     const i = infoCara(c, porCobrar);
     const act = hist.find(v => !FIN.includes(v.estado));
     const resto = hist.filter(v => v !== act).slice(0, 5);
+    // no repintar si nada cambió: así no se pierde el foco ni lo que el usuario escribe en "Otro monto"
+    const firma = JSON.stringify([c, act, resto, hist.map(v => v.id + v.estado), accion.monto, accion.pago, accion.trabajando, accion.msg, porCobrar.has(c.cara)]);
+    if (firma === ultimaFirma) return;
+    ultimaFirma = firma;
     ctx.replaceChildren(
       h('div', { class: 'ctx-cab' }, h('div', { class: 'ctx-titulo' }, 'Cara ' + String(c.cara).padStart(2, '0')), h('span', { class: 'est ' + i.k }, i.t),
         h('button', { class: 'btn', type: 'button', 'aria-label': 'Cerrar detalle', onclick: () => { sel = S.caraSel = 0; pintarCaras(); pintarContexto(); } }, '✕')),
@@ -252,6 +303,7 @@ function vistaTablero(main) {
         h('div', { class: 'ctx-datos' }, dato('Pago', act.forma_pago || '—'), dato('Lectura inicial', fmtVol(act.lectura_inicial)), dato('Lectura actual', act.lectura_final ? fmtVol(act.lectura_final) : '—')),
         act.anomalia && banda('aviso-banda', act.anomalia))
         : h('div', { class: 'venta-act libre' }, h('div', { class: 'k' }, 'Sin venta en curso')),
+      accionesCara(c, hist.filter(v => !FIN.includes(v.estado))),
       h('h2', null, 'Últimas ventas · Cara ' + String(c.cara).padStart(2, '0')),
       resto.length ? h('ul', { class: 'hist' }, resto.map(v => h('li', null,
         h('span', { class: 'chip ' + (v.estado === 'CERRADA' ? 'ok' : v.estado === 'FALLIDA' ? 'error' : 'inactivo') }, v.estado),
@@ -262,10 +314,25 @@ function vistaTablero(main) {
     zona.replaceChildren(h('div', { class: 'caras' }, caras.map(x => {
       const i = infoCara(x, porCobrar);
       return h('button', { type: 'button', class: 'cara ' + i.k + (x.cara === sel ? ' elegida' : ''), 'aria-pressed': x.cara === sel ? 'true' : 'false', 'aria-label': 'Cara ' + x.cara + ', ' + i.t,
-        onclick: () => { sel = S.caraSel = x.cara; hist = []; pintarCaras(); pintarContexto(); } },
+        onclick: () => { sel = S.caraSel = x.cara; hist = []; accion.msg = null; accion.libre = ''; accion.reqId = null; pintarCaras(); pintarContexto(); } },
         h('div', { class: 'cabeza' }, h('div', { class: 'num' }, String(x.cara).padStart(2, '0')), h('div', { class: 'est' }, i.t)),
         h('div', { class: 'grande' }, i.k === 'cobrar' ? 'Cobrar' : x.ocupada ? 'Venta activa' : 'Lista'));
     })));
+  }
+  async function pintarAlertas(fusionOK, ventas) {
+    const lista = [];
+    if (!fusionOK) lista.push({ k: 'error', t: 'Fusion sin conexión', d: 'no se pueden leer ni autorizar surtidores', a: 'config' });
+    for (const c of caras) { const i = infoCara(c, porCobrar); if (i.k === 'sin') lista.push({ k: 'inactivo', t: 'Cara ' + String(c.cara).padStart(2, '0'), d: 'sin comunicación', cara: c.cara }); }
+    const cobrar = [...porCobrar].sort((a, b) => a - b);
+    if (cobrar.length) lista.push({ k: 'cobrar', t: cobrar.length + ' cara(s) por cobrar', d: 'caras ' + cobrar.join(', '), cara: cobrar[0] });
+    const anom = ventas.filter(v => v.anomalia);
+    if (anom.length) lista.push({ k: 'aviso', t: 'Venta con anomalía', d: 'cara ' + anom[0].cara + ': ' + anom[0].anomalia, a: 'ventas' });
+    const [hu, sy] = await Promise.all([tiene('huerfanas.resolver') ? api('GET', '/huerfanas?estado=pendiente') : null, tiene('reportes.turno') ? api('GET', '/sync') : null]);
+    const nh = hu && hu.ok ? (hu.data.huerfanas || []).length : 0;
+    if (nh) lista.push({ k: 'aviso', t: nh + ' transacción(es) huérfana(s)', d: 'hay que resolverlas antes de cerrar turno', a: 'turnos' });
+    if (sy && sy.ok && sy.data.activo && sy.data.fallos > 0) lista.push({ k: 'aviso', t: 'Host maestro sin respuesta', d: sy.data.fallos + ' intentos seguidos fallidos', a: 'sync' });
+    alertas.replaceChildren(...(lista.length ? lista.map(a => h('button', { type: 'button', class: 'alerta ' + a.k, onclick: () => { if (a.cara) { sel = S.caraSel = a.cara; hist = []; pintarCaras(); pintarContexto(); } else S.ir(a.a); } },
+      h('b', null, a.t), ' · ' + a.d, h('span', { class: 'ver' }, 'Ver ›'))) : [vacio('Sin alertas.')]));
   }
   const leerTablero = async () => {
     const pedidos = [api('GET', '/caras'), api('GET', '/ventas?limite=100')];
@@ -280,6 +347,7 @@ function vistaTablero(main) {
     } else { caras = c.data.caras; pintarCaras(); }
     if (hh && hh.ok) hist = hh.data.ventas;
     pintarContexto();
+    pintarAlertas(c.ok, v.ok ? v.data.ventas : []);
     if (v.ok) {
       const enCurso = v.data.ventas.filter(x => !FIN.includes(x.estado));
       venActivas.replaceChildren(enCurso.length ? tablaVentas(enCurso) : vacio('No hay ventas en curso.'));
@@ -299,7 +367,7 @@ function tablaVentas(vs) {
 }
 function vistaVentas(main) {
   const est = h('select', null, h('option', { value: '' }, 'Todos'), ESTADOS_VENTA.map(e => h('option', { value: e }, e)));
-  const cara = h('input', { type: 'number', min: 1, max: 99, placeholder: 'Todas', style: 'width:90px' });
+  const cara = h('input', { type: 'number', min: 1, max: 99, placeholder: 'Todas', class: 'ancho90' });
   const lim = h('select', null, [25, 50, 100].map(n => h('option', { value: n }, n)));
   const zona = h('div');
   const cargar = async () => {
@@ -385,7 +453,7 @@ function vistaPrecios(main) {
     zona.replaceChildren(!ps.length ? vacio('Sin precios: el POS aún no los leyó del Fusion.') : h('div', { class: 'tabla-caja' }, h('table', null,
       h('thead', null, h('tr', null, h('th', null, 'Producto'), h('th', null, 'Nombre'), h('th', { class: 'num' }, 'Precio'), h('th', null, 'Actualizado'), tiene('precios.cambiar') && h('th', null, 'Cambiar'))),
       h('tbody', null, ps.map(p => {
-        const inp = h('input', { type: 'number', step: '0.01', min: '0', style: 'width:110px', 'aria-label': 'Precio nuevo de ' + p.nombre });
+        const inp = h('input', { type: 'number', step: '0.01', min: '0', class: 'ancho110', 'aria-label': 'Precio nuevo de ' + p.nombre });
         inp.addEventListener('focus', () => { editando = true; }); inp.addEventListener('blur', () => { editando = false; });
         return h('tr', null, h('td', null, p.producto), h('td', null, p.nombre), h('td', { class: 'num' }, fmtDinero(p.precio)), h('td', null, fmtFecha(p.actualizado)),
           tiene('precios.cambiar') && h('td', null, inp, ' ', h('button', { class: 'btn primario', type: 'button', onclick: async () => {
@@ -436,3 +504,76 @@ function vistaAccesos(main) {
 }
 
 iniciar();
+
+// ---------- lecturas de totalizadores ----------
+function vistaLecturas(main) {
+  const zona = h('div'); const sub = h('div', { class: 'sub' });
+  main.append(h('h1', null, 'Lecturas de totalizadores'), sub, zona);
+  async function leer() {
+    const r = await api('GET', '/totales');
+    if (!r.ok) { sub.textContent = ''; zona.replaceChildren(r.status === 503 ? banda('aviso-banda', 'El POS no tiene conexión con el Fusion: no se pueden leer los totalizadores.') : banda('error-banda', msgError(r))); return; }
+    sub.textContent = 'Leído del Fusion a las ' + fmtFecha(r.data.leido) + ' · volumen en galones, monto en pesos';
+    const porCara = new Map();
+    for (const t of r.data.totales) { if (!porCara.has(t.cara)) porCara.set(t.cara, []); porCara.get(t.cara).push(t); }
+    const caras = [...porCara.keys()].sort((a, b) => a - b);
+    const mangueras = [...new Set(r.data.totales.map(t => t.manguera))].sort((a, b) => a - b);
+    zona.replaceChildren(!caras.length ? vacio('El Fusion no devolvió totalizadores.') : h('div', { class: 'tabla-caja' }, h('table', null,
+      h('thead', null, h('tr', null, h('th', null, 'Cara'), mangueras.map(m => h('th', { class: 'num' }, 'M' + m + ' volumen')), mangueras.map(m => h('th', { class: 'num' }, 'M' + m + ' monto')))),
+      h('tbody', null, caras.map(c => {
+        const por = new Map(porCara.get(c).map(t => [t.manguera, t]));
+        return h('tr', null, h('td', null, String(c).padStart(2, '0')),
+          mangueras.map(m => h('td', { class: 'num' }, por.has(m) ? fmtVol(por.get(m).volumen) : '—')),
+          mangueras.map(m => h('td', { class: 'num' }, por.has(m) ? fmtDinero(por.get(m).monto) : '—')));
+      })))));
+  }
+  main.append(h('p', null, h('button', { class: 'btn', type: 'button', onclick: leer }, 'Leer ahora')));
+  leer();
+}
+
+// ---------- sincronización y conexiones ----------
+function hace(s) {
+  if (!s) return 'nunca';
+  const seg = Math.max(0, Math.round((Date.now() - new Date(s).getTime()) / 1000));
+  return seg < 90 ? 'hace ' + seg + ' s' : seg < 5400 ? 'hace ' + Math.round(seg / 60) + ' min' : fmtFecha(s);
+}
+function vistaSync(main) {
+  const zona = h('div');
+  main.append(h('h1', null, 'Sincronización y conexiones'), zona);
+  refrescar(async () => {
+    const [sy, es] = await Promise.all([api('GET', '/sync'), api('GET', '/estado')]);
+    if (!sy.ok) { zona.replaceChildren(banda('error-banda', msgError(sy))); return; }
+    const d = sy.data;
+    const filas = [
+      ['Fusion (FCC)', es.ok && es.data.fusion_conectado ? 'Conectado' : 'Sin conexión', es.ok && es.data.fusion_conectado ? 'ok' : 'error'],
+      ['Host maestro', !d.activo ? 'No configurado (POS autónomo)' : d.fallos > 0 ? 'Con fallos (' + d.fallos + ' seguidos)' : d.ultimo_ok ? 'Sincronizado ' + hace(d.ultimo_ok) : 'Conectando…',
+        !d.activo ? 'inactivo' : d.fallos > 0 ? 'error' : d.ultimo_ok ? 'ok' : 'aviso'],
+    ];
+    zona.replaceChildren(
+      h('div', { class: 'tabla-caja' }, h('table', null, h('tbody', null, filas.map(f => h('tr', null, h('td', null, f[0]), h('td', null, h('span', { class: 'chip ' + f[2] }, f[1]))))))),
+      d.activo ? [
+        h('h2', null, 'Host ' + d.host),
+        datos([['Turnos por confirmar', String(d.turnos_pendientes)], ['Precios por confirmar', String(d.reportes_pendientes)], ['Último intento', hace(d.ultimo_intento)], ['Cada', d.intervalo_seg + ' s']]),
+        d.ultimo_error && banda('aviso-banda', 'Último error: ' + d.ultimo_error),
+      ] : vacio('Sin -host-url el POS trabaja solo; todo queda guardado en esta estación.'));
+  }, 5000);
+}
+
+// ---------- configuración del FCC ----------
+function vistaConfig(main) {
+  const zona = h('div');
+  main.append(h('h1', null, 'Configuración del FCC'), h('div', { class: 'sub' }, 'Solo lectura: el Fusion es la fuente de verdad.'), zona);
+  async function cargar() {
+    const r = await api('GET', '/configuracion');
+    if (!r.ok) { zona.replaceChildren(banda('error-banda', msgError(r))); return; }
+    const d = r.data;
+    const mp = Object.entries(d.mangueras_por_cara || {}).map(([n, c]) => c + ' cara(s) con ' + n + ' manguera(s)').join(' · ') || '—';
+    zona.replaceChildren(
+      datos([['Fusion', d.fusion_conectado ? 'Conectado' : 'Sin conexión'], ['Modo', d.modo_bos ? 'BOS (usuarios y PIN del host)' : 'Autónomo'], ['Caras', d.caras ?? '—'], ['Mangueras', d.mangueras ?? '—']]),
+      h('p', { class: 'sub' }, mp),
+      h('h2', null, 'Productos y precios'),
+      (d.productos || []).length ? h('div', { class: 'tabla-caja' }, h('table', null, h('thead', null, h('tr', null, h('th', null, 'Producto'), h('th', null, 'Nombre'), h('th', { class: 'num' }, 'Precio'))),
+        h('tbody', null, d.productos.map(p => h('tr', null, h('td', null, p.producto), h('td', null, p.nombre), h('td', { class: 'num' }, fmtDinero(p.precio))))))) : vacio('Sin productos: el POS aún no leyó los precios del Fusion.'));
+  }
+  main.append(h('p', null, h('button', { class: 'btn', type: 'button', onclick: cargar }, 'Releer')));
+  cargar();
+}

@@ -253,3 +253,40 @@ func TestTurnoNoSeConfirmaSiElHostFalla(t *testing.T) {
 		t.Fatalf("el turno debe seguir pendiente: %d", len(p))
 	}
 }
+
+func TestEstadoDeLaSincronizacion(t *testing.T) {
+	c, h, _, _ := montar(t)
+	if e := c.Estado(); !e.Activo || e.UltimoOK != nil || e.Fallos != 0 || e.Host == "" {
+		t.Fatalf("estado inicial: %+v", e)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	hecho := make(chan struct{})
+	go func() { c.Ejecutar(ctx); close(hecho) }()
+	esperar := func(cond func(Estado) bool) Estado {
+		t.Helper()
+		for i := 0; i < 200; i++ {
+			if e := c.Estado(); cond(e) {
+				return e
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("estado no llegó: %+v", c.Estado())
+		return Estado{}
+	}
+	esperar(func(e Estado) bool { return e.UltimoOK != nil && e.Fallos == 0 })
+	cancel()
+	<-hecho
+
+	h.mu.Lock()
+	h.status = 500
+	h.mu.Unlock()
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	hecho2 := make(chan struct{})
+	go func() { c.Ejecutar(ctx2); close(hecho2) }()
+	e := esperar(func(e Estado) bool { return e.Fallos > 0 })
+	cancel2()
+	<-hecho2
+	if e.UltimoError == "" || e.UltimoOK == nil {
+		t.Fatalf("tras fallar debía conservar el último OK y dar el error: %+v", e)
+	}
+}

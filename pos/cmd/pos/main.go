@@ -96,6 +96,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go svc.Arrancar(ctx)
+	var opciones []opcionAPI
 	if *hostURL != "" {
 		clave, err := os.ReadFile(*hostClave)
 		if err != nil {
@@ -118,9 +119,10 @@ func main() {
 			os.Exit(1)
 		}
 		go sinc.Ejecutar(ctx)
+		opciones = append(opciones, conSync(sinc.Estado))
 	}
 
-	srv := &http.Server{Addr: *http_, Handler: nuevaAPI(svc, acc), ReadHeaderTimeout: 5 * time.Second}
+	srv := &http.Server{Addr: *http_, Handler: nuevaAPI(svc, acc, opciones...), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		<-ctx.Done()
 		srv.Shutdown(context.Background())

@@ -1,0 +1,7 @@
+{
+  "name": "ui-panel",
+  "private": true,
+  "description": "Pruebas de interfaz del panel web (Playwright contra bin/pos + bin/sim-fcc). Solo herramienta de desarrollo.",
+  "scripts": { "test": "node prueba.js" },
+  "devDependencies": { "playwright": "1.57.0" }
+}
