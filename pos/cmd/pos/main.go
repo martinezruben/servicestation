@@ -9,12 +9,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"estacion/pos/internal/acceso"
 	"estacion/pos/internal/almacen"
 	"estacion/pos/internal/servicio"
+	"estacion/pos/internal/sincronizacion"
 )
 
 func abrirAcceso(ruta string) (*almacen.Almacen, *acceso.Servicio, error) {
@@ -79,6 +81,9 @@ func main() {
 	fcc := flag.String("fcc", "192.168.1.20:4710", "dirección del Fusion (FDC)")
 	db := flag.String("db", "pos.db", "archivo de base de datos")
 	http_ := flag.String("http", "127.0.0.1:8080", "dirección de la API")
+	hostURL := flag.String("host-url", "", "URL del host maestro (https; vacío = sin sincronización)")
+	hostClave := flag.String("host-clave-archivo", "", "archivo con la clave de la estación para el host")
+	estacion := flag.String("estacion", "", "id de la estación ante el host")
 	flag.Parse()
 	log := slog.New(slog.NewTextHandler(os.Stdout, nil))
 	alm, acc, err := abrirAcceso(*db)
@@ -90,6 +95,19 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go svc.Arrancar(ctx)
+	if *hostURL != "" {
+		clave, err := os.ReadFile(*hostClave)
+		if err != nil {
+			log.Error("clave del host", "err", err)
+			os.Exit(1)
+		}
+		sinc, err := sincronizacion.Nuevo(sincronizacion.Config{URL: *hostURL, Clave: strings.TrimSpace(string(clave)), Estacion: *estacion}, svc, alm, log)
+		if err != nil {
+			log.Error("sincronización", "err", err)
+			os.Exit(1)
+		}
+		go sinc.Ejecutar(ctx)
+	}
 
 	srv := &http.Server{Addr: *http_, Handler: nuevaAPI(svc, acc), ReadHeaderTimeout: 5 * time.Second}
 	go func() {

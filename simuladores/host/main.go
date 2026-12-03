@@ -1,0 +1,146 @@
+// Host maestro simulado: solo lo necesario para probar la sincronización del POS (contratos/sync-host.md).
+// Todo en memoria. Uso:
+//
+//	bin/sim-host -escuchar 127.0.0.1:9000 -clave k1
+//	curl -X POST localhost:9000/admin/ordenes -d '{"items":[{"producto":3,"precio":260}]}'            (inmediata)
+//	curl -X POST localhost:9000/admin/ordenes -d '{"aplicar_en":"2026-12-04T05:00:00-04:00","items":[...]}'
+//	curl -X POST localhost:9000/admin/cancelar/h-1
+//	curl localhost:9000/admin/estado
+package main
+
+import (
+	"crypto/subtle"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"log"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+type orden struct {
+	Seq       int             `json:"seq"`
+	ID        string          `json:"id"`
+	AplicarEn *time.Time      `json:"aplicar_en,omitempty"`
+	Items     json.RawMessage `json:"items"`
+	Por       string          `json:"por,omitempty"`
+	Estado    string          `json:"estado"` // último reportado por el POS
+	Motivo    string          `json:"motivo,omitempty"`
+}
+
+type host struct {
+	mu        sync.Mutex
+	clave     string
+	estacion  string
+	ordenes   []*orden
+	cancelar  []string
+	ultimaSol map[string]any
+	ultimaVez time.Time
+	intervalo int
+}
+
+func (h *host) sync(w http.ResponseWriter, r *http.Request) {
+	if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+h.clave)) != 1 {
+		http.Error(w, "no autorizado", 401)
+		return
+	}
+	var s struct {
+		Estacion   string `json:"estacion"`
+		Cursor     string `json:"cursor"`
+		Resultados []struct {
+			OrdenID string `json:"orden_id"`
+			Estado  string `json:"estado"`
+			Motivo  string `json:"motivo"`
+		} `json:"resultados"`
+	}
+	var crudo map[string]any
+	body := http.MaxBytesReader(w, r.Body, 1<<20)
+	if err := json.NewDecoder(body).Decode(&crudo); err != nil {
+		http.Error(w, "json", 400)
+		return
+	}
+	b, _ := json.Marshal(crudo)
+	json.Unmarshal(b, &s)
+	if s.Estacion != h.estacion {
+		http.Error(w, "estación no coincide con la clave", 403)
+		return
+	}
+	cursor, _ := strconv.Atoi(s.Cursor)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.ultimaSol, h.ultimaVez = crudo, time.Now()
+	ack := []map[string]string{}
+	for _, res := range s.Resultados {
+		for _, o := range h.ordenes {
+			if o.ID == res.OrdenID {
+				o.Estado, o.Motivo = res.Estado, res.Motivo
+				ack = append(ack, map[string]string{"orden_id": res.OrdenID, "estado": res.Estado})
+			}
+		}
+	}
+	nuevas, max := []*orden{}, cursor
+	for _, o := range h.ordenes {
+		if o.Seq > cursor {
+			nuevas = append(nuevas, o)
+			if o.Seq > max {
+				max = o.Seq
+			}
+		}
+	}
+	cancelar := h.cancelar
+	json.NewEncoder(w).Encode(map[string]any{
+		"cursor": strconv.Itoa(max), "ordenes": nuevas, "cancelar": cancelar, "ack": ack,
+		"intervalo_seg": h.intervalo, "hora_host": time.Now().UTC(),
+	})
+}
+
+func (h *host) admin(w http.ResponseWriter, r *http.Request) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	switch {
+	case r.Method == http.MethodPost && r.URL.Path == "/admin/ordenes":
+		var o orden
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&o); err != nil || len(o.Items) == 0 {
+			http.Error(w, "se necesita items", 400)
+			return
+		}
+		o.Seq = len(h.ordenes) + 1
+		if o.ID == "" {
+			o.ID = fmt.Sprintf("h-%d", o.Seq)
+		}
+		o.Estado = "PENDIENTE_DE_ENTREGA"
+		h.ordenes = append(h.ordenes, &o)
+		json.NewEncoder(w).Encode(o)
+	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/admin/cancelar/"):
+		h.cancelar = append(h.cancelar, strings.TrimPrefix(r.URL.Path, "/admin/cancelar/"))
+		fmt.Fprintln(w, "ok")
+	case r.Method == http.MethodGet && r.URL.Path == "/admin/estado":
+		json.NewEncoder(w).Encode(map[string]any{"ordenes": h.ordenes, "ultima_solicitud": h.ultimaSol, "hace_seg": int(time.Since(h.ultimaVez).Seconds())})
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func nuevo(clave, estacion string, intervalo int) http.Handler {
+	h := &host{clave: clave, estacion: estacion, intervalo: intervalo}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/sync", h.sync)
+	mux.HandleFunc("/admin/", h.admin)
+	return mux
+}
+
+func main() {
+	dir := flag.String("escuchar", "127.0.0.1:9000", "dirección")
+	clave := flag.String("clave", "", "clave de la estación (obligatoria)")
+	estacion := flag.String("estacion", "EST01", "id de la estación")
+	intervalo := flag.Int("intervalo", 30, "intervalo_seg que se le pide al POS")
+	flag.Parse()
+	if *clave == "" {
+		log.Fatal("falta -clave")
+	}
+	log.Printf("host simulado en %s (estación %s)", *dir, *estacion)
+	log.Fatal((&http.Server{Addr: *dir, Handler: nuevo(*clave, *estacion, *intervalo), ReadHeaderTimeout: 5 * time.Second}).ListenAndServe())
+}
