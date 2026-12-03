@@ -63,19 +63,19 @@ paths:
                 nombre: {type: string}
                 perfil: {type: string, enum: [GERENTE, ASISTENTE, OPERARIO]}
                 pin: {type: string}
-      responses: {'201': {description: "Creado"}, '409': {description: "Nombre o PIN en uso"}}
+      responses: {'201': {description: "Creado"}, '403': {description: "Sin permiso, o el POS está en modo BOS (codigo GESTIONADO_POR_BOS: los usuarios se crean en el BOS)"}, '409': {description: "Nombre o PIN en uso"}}
   /v1/usuarios/{id}:
     patch:
       summary: "Cambiar nombre, perfil o activo (solo gerente; no sobre sí mismo en perfil/activo)"
       security: [{sesion: []}]
       parameters: [{name: id, in: path, required: true, schema: {type: string}}]
-      responses: {'200': {description: "Actualizado; cierra sus sesiones si cambia perfil o se desactiva"}}
+      responses: {'200': {description: "Actualizado; cierra sus sesiones si cambia perfil o se desactiva"}, '403': {description: "Modo BOS (codigo GESTIONADO_POR_BOS)"}}
   /v1/usuarios/{id}/pin:
     post:
       summary: "Reiniciar el PIN de otro usuario (gerente: cualquiera; asistente: solo operarios). Queda temporal."
       security: [{sesion: []}]
       parameters: [{name: id, in: path, required: true, schema: {type: string}}]
-      responses: {'204': {description: "Reiniciado"}, '403': {description: "Sin permiso sobre ese perfil"}}
+      responses: {'204': {description: "Reiniciado"}, '403': {description: "Sin permiso sobre ese perfil, o modo BOS (codigo GESTIONADO_POR_BOS: el reset se hace en el BOS)"}}
   /v1/terminales:
     get:
       summary: "Listar terminales (gerente y asistente)"

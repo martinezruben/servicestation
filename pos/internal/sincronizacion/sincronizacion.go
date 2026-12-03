@@ -16,11 +16,22 @@ import (
 	"net/url"
 	"time"
 
+	"estacion/pos/internal/acceso"
 	"estacion/pos/internal/almacen"
 	"estacion/pos/internal/servicio"
 )
 
-const claveCursor = "cursor_ordenes"
+const (
+	claveCursor         = "cursor_ordenes"
+	claveCursorPerfiles = "cursor_perfiles"
+	claveCursorUsuarios = "cursor_usuarios"
+	catalogoPermisos    = 1 // versión de contratos/permisos.md
+)
+
+// Directorio: lo que el cliente necesita del módulo de acceso para aplicar usuarios y perfiles del BOS.
+type Directorio interface {
+	AplicarDirectorio([]acceso.PerfilBOS, []acceso.UsuarioBOS) (acceso.ResultadoDirectorio, error)
+}
 
 // Config del cliente. Clave es la clave de la estación (Authorization: Bearer).
 type Config struct {
@@ -29,6 +40,8 @@ type Config struct {
 	Estacion  string
 	Intervalo time.Duration // por defecto 30 s; el host puede cambiarlo con intervalo_seg
 	HTTP      *http.Client
+	// Directorio (opcional): si está, el POS pide y aplica perfiles y usuarios del BOS.
+	Directorio Directorio
 }
 
 type Cliente struct {
@@ -37,10 +50,11 @@ type Cliente struct {
 	alm *almacen.Almacen
 	log *slog.Logger
 
-	rechazadas map[string]string
-	intervalo  time.Duration
-	fallos     int
-	ultimoErr  string
+	rechazadas  map[string]string
+	rechazosDir map[string]string
+	intervalo   time.Duration
+	fallos      int
+	ultimoErr   string
 }
 
 // Nuevo valida la configuración. Una URL http solo se acepta hacia localhost (la clave viajaría en claro).
@@ -68,7 +82,7 @@ func Nuevo(cfg Config, svc *servicio.Servicio, alm *almacen.Almacen, log *slog.L
 	if cfg.HTTP == nil {
 		cfg.HTTP = &http.Client{Timeout: 15 * time.Second}
 	}
-	return &Cliente{cfg: cfg, svc: svc, alm: alm, log: log, intervalo: cfg.Intervalo, rechazadas: map[string]string{}}, nil
+	return &Cliente{cfg: cfg, svc: svc, alm: alm, log: log, intervalo: cfg.Intervalo, rechazadas: map[string]string{}, rechazosDir: map[string]string{}}, nil
 }
 
 // --- mensajes (ver contratos/sync-host.md) ---
@@ -99,6 +113,11 @@ type Solicitud struct {
 	TurnosCerrados []*almacen.Turno `json:"turnos_cerrados"`
 	// TurnosAbiertos: los turnos en curso ahora mismo (estado completo en cada ciclo, no acumulativo).
 	TurnosAbiertos []TurnoAbierto `json:"turnos_abiertos"`
+	// Directorio de usuarios: solo se envía si el POS está en modo BOS.
+	CatalogoPermisos   int                 `json:"catalogo_permisos,omitempty"`
+	CursorPerfiles     string              `json:"cursor_perfiles,omitempty"`
+	CursorUsuarios     string              `json:"cursor_usuarios,omitempty"`
+	DirectorioRechazos []acceso.RechazoBOS `json:"directorio_rechazos,omitempty"`
 }
 
 type TurnoAbierto struct {
@@ -126,13 +145,17 @@ type Ack struct {
 }
 
 type Respuesta struct {
-	Cursor       string      `json:"cursor"`
-	Ordenes      []OrdenHost `json:"ordenes"`
-	Cancelar     []string    `json:"cancelar"`
-	Ack          []Ack       `json:"ack"`
-	AckTurnos    []string    `json:"ack_turnos"`
-	IntervaloSeg int         `json:"intervalo_seg,omitempty"`
-	HoraHost     time.Time   `json:"hora_host"`
+	Cursor         string              `json:"cursor"`
+	Ordenes        []OrdenHost         `json:"ordenes"`
+	Cancelar       []string            `json:"cancelar"`
+	Ack            []Ack               `json:"ack"`
+	AckTurnos      []string            `json:"ack_turnos"`
+	Perfiles       []acceso.PerfilBOS  `json:"perfiles"`
+	Usuarios       []acceso.UsuarioBOS `json:"usuarios"`
+	CursorPerfiles string              `json:"cursor_perfiles"`
+	CursorUsuarios string              `json:"cursor_usuarios"`
+	IntervaloSeg   int                 `json:"intervalo_seg,omitempty"`
+	HoraHost       time.Time           `json:"hora_host"`
 }
 
 // Ciclo hace una sincronización. Devuelve error si el host no respondió bien; no pierde nada: los resultados
@@ -172,6 +195,19 @@ func (c *Cliente) Ciclo(ctx context.Context) error {
 	}
 	for _, t := range ab {
 		sol.TurnosAbiertos = append(sol.TurnosAbiertos, TurnoAbierto{ID: t.ID, Operador: t.Operador, Abierto: t.Abierto, Caras: t.Caras})
+	}
+	var curP, curU string
+	if c.cfg.Directorio != nil {
+		if curP, err = c.alm.SyncGet(claveCursorPerfiles); err != nil {
+			return err
+		}
+		if curU, err = c.alm.SyncGet(claveCursorUsuarios); err != nil {
+			return err
+		}
+		sol.CatalogoPermisos, sol.CursorPerfiles, sol.CursorUsuarios = catalogoPermisos, curP, curU
+		for id, m := range c.rechazosDir {
+			sol.DirectorioRechazos = append(sol.DirectorioRechazos, acceso.RechazoBOS{ID: id, Motivo: m})
+		}
 	}
 	cuerpo, _ := json.Marshal(sol)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.URL+"/v1/sync", bytes.NewReader(cuerpo))
@@ -223,6 +259,29 @@ func (c *Cliente) Ciclo(ctx context.Context) error {
 	for _, id := range r.AckTurnos {
 		if err := c.alm.MarcarTurnoSincronizado(id); err != nil {
 			return err
+		}
+	}
+	if c.cfg.Directorio != nil && (curP == "" || len(r.Perfiles) > 0 || len(r.Usuarios) > 0 || r.CursorPerfiles != curP || r.CursorUsuarios != curU) {
+		// Se aplica antes de avanzar los cursores; repetirlo es inofensivo (idempotente por id/nombre + version).
+		res, err := c.cfg.Directorio.AplicarDirectorio(r.Perfiles, r.Usuarios)
+		if err != nil {
+			return err
+		}
+		for _, x := range res.Rechazados {
+			c.log.Error("directorio del BOS: rechazado", "id", x.ID, "motivo", x.Motivo)
+			if len(c.rechazosDir) < 100 {
+				c.rechazosDir[x.ID] = x.Motivo
+			}
+		}
+		if r.CursorPerfiles != "" && len(r.CursorPerfiles) <= 64 && r.CursorPerfiles != curP {
+			if err := c.alm.SyncSet(claveCursorPerfiles, r.CursorPerfiles); err != nil {
+				return err
+			}
+		}
+		if r.CursorUsuarios != "" && len(r.CursorUsuarios) <= 64 && r.CursorUsuarios != curU {
+			if err := c.alm.SyncSet(claveCursorUsuarios, r.CursorUsuarios); err != nil {
+				return err
+			}
 		}
 	}
 	if r.Cursor != "" && r.Cursor != cursor {

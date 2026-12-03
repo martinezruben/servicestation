@@ -265,3 +265,28 @@ func TestGerenteAdministraUsuariosPorAPI(t *testing.T) {
 		t.Errorf("usuario inexistente: %d", c)
 	}
 }
+
+// Con el BOS conectado, los usuarios y los PIN se administran allá: la API local responde 403 GESTIONADO_POR_BOS.
+func TestModoBOSBloqueaAdministracionDeUsuariosPorAPI(t *testing.T) {
+	e := nuevoEntorno(t)
+	g := e.gerente()
+	id, _ := e.usuario(g, "Pedro", "OPERARIO", "2468", e.pista)
+	e.acc.ActivarModoBOS()
+	for _, c := range []struct {
+		metodo, ruta string
+		cuerpo       any
+	}{
+		{"POST", "/v1/usuarios", map[string]string{"nombre": "Otro", "perfil": "OPERARIO", "pin": "8642"}},
+		{"PATCH", "/v1/usuarios/" + id, map[string]any{"perfil": "ASISTENTE"}},
+		{"POST", "/v1/usuarios/" + id + "/pin", map[string]string{"pin": "9753"}},
+	} {
+		code, m, _ := e.llamar(c.metodo, c.ruta, e.panel, g, c.cuerpo)
+		if code != 403 || m["codigo"] != "GESTIONADO_POR_BOS" {
+			t.Errorf("%s %s: %d %v", c.metodo, c.ruta, code, m)
+		}
+	}
+	// lo demás sigue: el gerente puede listar y el propio usuario cambiar su PIN
+	if code, _, _ := e.llamar("GET", "/v1/usuarios", e.panel, g, nil); code != 200 {
+		t.Errorf("listar: %d", code)
+	}
+}

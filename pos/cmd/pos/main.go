@@ -101,7 +101,8 @@ func main() {
 			log.Error("clave del host", "err", err)
 			os.Exit(1)
 		}
-		sinc, err := sincronizacion.Nuevo(sincronizacion.Config{URL: *hostURL, Clave: strings.TrimSpace(string(clave)), Estacion: *estacion}, svc, alm, log)
+		acc.ActivarModoBOS() // con host, usuarios/perfiles/PIN los manda el BOS
+		sinc, err := sincronizacion.Nuevo(sincronizacion.Config{URL: *hostURL, Clave: strings.TrimSpace(string(clave)), Estacion: *estacion, Directorio: acc}, svc, alm, log)
 		if err != nil {
 			log.Error("sincronización", "err", err)
 			os.Exit(1)

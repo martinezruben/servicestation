@@ -86,3 +86,34 @@ func TestSyncGuardaTurnosCerradosSinDuplicarYLosConfirma(t *testing.T) {
 		t.Errorf("abiertos: %s", b)
 	}
 }
+
+func TestSyncEntregaPerfilesYUsuariosPorCursorSoloEnModoBOS(t *testing.T) {
+	srv := httptest.NewServer(nuevo("k", "EST01", 30))
+	defer srv.Close()
+	llamar := func(path, body string) map[string]any {
+		req, _ := http.NewRequest("POST", srv.URL+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer k")
+		r, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Body.Close()
+		var m map[string]any
+		json.NewDecoder(r.Body).Decode(&m)
+		return m
+	}
+	llamar("/admin/perfiles", `{"nombre":"Cajero","permisos":["venta.crear"],"version":1}`)
+	llamar("/admin/usuarios", `{"id":"u-1","nombre":"Pedro","perfil":"Cajero","activo":true,"version":1,"pin":{"idx":"ab","version":1}}`)
+	// sin catalogo_permisos (POS autónomo con host): no recibe directorio
+	if m := llamar("/v1/sync", `{"estacion":"EST01"}`); m["perfiles"] != nil || m["usuarios"] != nil {
+		t.Fatalf("sin modo BOS no hay directorio: %v", m)
+	}
+	m := llamar("/v1/sync", `{"estacion":"EST01","catalogo_permisos":1}`)
+	if len(m["perfiles"].([]any)) != 1 || len(m["usuarios"].([]any)) != 1 || m["cursor_perfiles"] != "1" || m["cursor_usuarios"] != "1" {
+		t.Fatalf("primer pedido: %v", m)
+	}
+	m = llamar("/v1/sync", `{"estacion":"EST01","catalogo_permisos":1,"cursor_perfiles":"1","cursor_usuarios":"1"}`)
+	if len(m["perfiles"].([]any)) != 0 || len(m["usuarios"].([]any)) != 0 || m["cursor_usuarios"] != "1" {
+		t.Fatalf("con cursor no repite: %v", m)
+	}
+}
