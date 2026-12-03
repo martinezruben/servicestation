@@ -129,6 +129,20 @@ func aSesion(tok string, s *acceso.Sesion) sesionJSON {
 	return sesionJSON{tok, s.Usuario, s.TerminalID, acceso.Permisos(s.Usuario.Perfil), s.Usuario.PinTemporal}
 }
 
+// operadorAsignable: el supervisor solo asigna a usuarios activos que él puede ver (el asistente, operarios y él mismo).
+func (a *api) operadorAsignable(ses *acceso.Sesion, id string) error {
+	us, err := a.acc.Usuarios(ses)
+	if err != nil {
+		return err
+	}
+	for _, u := range us {
+		if u.ID == id && u.Activo {
+			return nil
+		}
+	}
+	return acceso.ErrNoExiste
+}
+
 // ventaVisible: quien no puede ver todas, solo ve las suyas; las ajenas responden 404.
 func ventaVisible(ses *acceso.Sesion, v *almacen.Venta) bool {
 	return ses.Tiene(acceso.VentaVerTodas) || v.Operador == ses.Usuario.ID
@@ -479,12 +493,25 @@ func nuevaAPI(svc *servicio.Servicio, acc *acceso.Servicio) http.Handler {
 	}))
 	mux.HandleFunc("POST /v1/turnos", a.protegido(acceso.VentaCrear, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
 		var p struct {
-			Caras []int `json:"caras"`
+			Caras    []int  `json:"caras"`
+			Operador string `json:"operador"`
 		}
 		if !leerJSON(w, r, &p) {
 			return
 		}
-		t, err := svc.AbrirTurno(ses.Usuario.ID, ses.TerminalID, p.Caras)
+		op, term := ses.Usuario.ID, ses.TerminalID
+		if p.Operador != "" && p.Operador != op { // un supervisor abre el turno de un operador
+			if !ses.Tiene(acceso.TurnosAsignar) {
+				fallo(w, acceso.ErrSinPermiso)
+				return
+			}
+			if err := a.operadorAsignable(ses, p.Operador); err != nil {
+				fallo(w, err)
+				return
+			}
+			op, term = p.Operador, ""
+		}
+		t, err := svc.AbrirTurno(op, term, p.Caras)
 		if err != nil {
 			fallo(w, err)
 			return
@@ -504,6 +531,29 @@ func nuevaAPI(svc *servicio.Servicio, acc *acceso.Servicio) http.Handler {
 			return
 		}
 		responder(w, 200, t)
+	}))
+	mux.HandleFunc("PUT /v1/turnos/{id}/caras", a.protegido(acceso.TurnosAsignar, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		var p struct {
+			Caras []int `json:"caras"`
+		}
+		if !leerJSON(w, r, &p) {
+			return
+		}
+		tu, err := svc.Turno(r.PathValue("id"))
+		if err == nil && tu.Estado != almacen.TurnoAbierto {
+			err = almacen.ErrTurnoCerrado
+		}
+		if err == nil {
+			err = a.operadorAsignable(ses, tu.Operador)
+		}
+		if err == nil {
+			tu, err = svc.CambiarCaras(tu.Operador, p.Caras)
+		}
+		if err != nil {
+			fallo(w, err)
+			return
+		}
+		responder(w, 200, tu)
 	}))
 	mux.HandleFunc("POST /v1/turnos/actual/cierre", a.protegido(acceso.VentaCobrar, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
 		var p struct {

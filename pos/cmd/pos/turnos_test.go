@@ -179,3 +179,48 @@ func TestNoSeQuitaCaraConVentaSinTerminar(t *testing.T) {
 		t.Errorf("quitar cara sin ventas pendientes: %d", c)
 	}
 }
+
+func TestSupervisorAsignaSurtidores(t *testing.T) {
+	e := nuevoEntorno(t)
+	g := e.gerente()
+	idA, tokA := e.usuario(g, "Pedro", "OPERARIO", "2468", e.pista)
+	_, as := e.usuario(g, "Ana", "ASISTENTE", "9753", e.caja)
+
+	// un operario no abre turnos ajenos
+	if c, _, _ := e.llamar("POST", "/v1/turnos", e.pista, tokA, map[string]any{"caras": []int{1}, "operador": "otro"}); c != 403 {
+		t.Errorf("operario asignando a otro: %d", c)
+	}
+	// operador inexistente
+	if c, _, _ := e.llamar("POST", "/v1/turnos", e.caja, as, map[string]any{"caras": []int{1}, "operador": "fantasma"}); c != 404 {
+		t.Errorf("operador inexistente: %d", c)
+	}
+	// la asistente abre el turno de Pedro con las caras 1 y 2
+	c, m, _ := e.llamar("POST", "/v1/turnos", e.caja, as, map[string]any{"caras": []int{1, 2}, "operador": idA})
+	if c != 201 || m["operador"] != idA {
+		t.Fatalf("asistente abre turno de Pedro: %d %v", c, m)
+	}
+	id := m["id"].(string)
+	// Pedro ya lo ve como suyo y vende en esas caras (llega al Fusion, caído en la prueba: 503)
+	if c, _, _ := e.llamar("GET", "/v1/turnos/actual", e.pista, tokA, nil); c != 200 {
+		t.Errorf("Pedro ve su turno: %d", c)
+	}
+	if c, _, _ := e.llamar("POST", "/v1/ventas", e.pista, tokA, map[string]any{"request_id": "r", "cara": 2, "producto": 3, "forma_pago": "efectivo", "monto": 100}); c != 503 {
+		t.Errorf("Pedro vende en la 2: %d", c)
+	}
+	// la asistente le cambia las caras; el operario no puede hacerlo por esa ruta
+	if c, _, _ := e.llamar("PUT", "/v1/turnos/"+id+"/caras", e.pista, tokA, map[string]any{"caras": []int{3}}); c != 403 {
+		t.Errorf("operario cambiando caras por id: %d", c)
+	}
+	c, m, _ = e.llamar("PUT", "/v1/turnos/"+id+"/caras", e.caja, as, map[string]any{"caras": []int{1, 3}})
+	if cs, _ := m["caras"].([]any); c != 200 || len(cs) != 2 || cs[1] != 3.0 {
+		t.Errorf("asistente cambia caras: %d %v", c, m)
+	}
+	if c, _, _ := e.llamar("PUT", "/v1/turnos/inexistente/caras", e.caja, as, map[string]any{"caras": []int{1}}); c != 404 {
+		t.Errorf("turno inexistente: %d", c)
+	}
+	// turno cerrado: no se toca
+	e.llamar("POST", "/v1/turnos/actual/cierre", e.pista, tokA, map[string]any{"efectivo_contado": 0})
+	if c, _, _ := e.llamar("PUT", "/v1/turnos/"+id+"/caras", e.caja, as, map[string]any{"caras": []int{1}}); c != 409 {
+		t.Errorf("turno cerrado: %d", c)
+	}
+}
