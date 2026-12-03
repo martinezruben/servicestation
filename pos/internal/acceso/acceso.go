@@ -8,12 +8,10 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
 	"regexp"
-	"sort"
 	"strings"
 	"time"
 )
@@ -62,21 +60,9 @@ type Sesion struct {
 	Usuario    Usuario
 	TerminalID string
 	hash       string
-	permisos   map[Permiso]bool
 }
 
-// Tiene: el permiso es del usuario (columna usuarios.permisos), no del perfil.
-func (s *Sesion) Tiene(p Permiso) bool { return s.permisos[p] }
-
-// ListaPermisos devuelve los permisos del usuario, ordenados.
-func (s *Sesion) ListaPermisos() []Permiso {
-	out := make([]Permiso, 0, len(s.permisos))
-	for p := range s.permisos {
-		out = append(out, p)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
-	return out
-}
+func (s *Sesion) Tiene(p Permiso) bool { return s.Usuario.Perfil.tiene(p) }
 
 type Servicio struct {
 	db          *sql.DB
@@ -93,7 +79,6 @@ CREATE TABLE IF NOT EXISTS usuarios(
   id TEXT PRIMARY KEY,
   nombre TEXT NOT NULL,
   perfil TEXT NOT NULL,
-  permisos TEXT NOT NULL DEFAULT '',
   pin_idx TEXT NOT NULL,
   pin_temporal INTEGER NOT NULL DEFAULT 0,
   activo INTEGER NOT NULL DEFAULT 1,
@@ -135,9 +120,6 @@ CREATE TABLE IF NOT EXISTS accesos(
 
 func Nuevo(db *sql.DB) (*Servicio, error) {
 	if _, err := db.Exec(esquema); err != nil {
-		return nil, err
-	}
-	if err := migrarPermisos(db); err != nil {
 		return nil, err
 	}
 	var v string
@@ -289,38 +271,6 @@ func (s *Servicio) registrarFallo(t *Terminal, motivo string) error {
 }
 
 // Login valida el PIN en una terminal registrada y abre sesión. Devuelve el token (se muestra una sola vez).
-// migrarPermisos agrega la columna a bases anteriores y llena la lista de permisos de cada usuario con la de su
-// perfil (rol de fábrica). Desde aquí el permiso es del usuario, no del perfil: en modo BOS lo manda el BOS.
-func migrarPermisos(db *sql.DB) error {
-	rows, err := db.Query(`PRAGMA table_info(usuarios)`)
-	if err != nil {
-		return err
-	}
-	tiene := false
-	for rows.Next() {
-		var cid, nn, pk int
-		var nombre, tipo string
-		var dflt sql.NullString
-		if err := rows.Scan(&cid, &nombre, &tipo, &nn, &dflt, &pk); err != nil {
-			rows.Close()
-			return err
-		}
-		tiene = tiene || nombre == "permisos"
-	}
-	rows.Close()
-	if !tiene {
-		if _, err := db.Exec(`ALTER TABLE usuarios ADD COLUMN permisos TEXT NOT NULL DEFAULT ''`); err != nil {
-			return err
-		}
-	}
-	for perfil := range permisos {
-		if _, err := db.Exec(`UPDATE usuarios SET permisos=? WHERE permisos='' AND perfil=?`, jsonPermisos(Permisos(perfil)), string(perfil)); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func (s *Servicio) Login(claveTerminal, pin string) (string, *Sesion, error) {
 	t, err := s.terminalPorClave(claveTerminal)
 	if err != nil {
@@ -332,11 +282,10 @@ func (s *Servicio) Login(claveTerminal, pin string) (string, *Sesion, error) {
 	}
 	var u Usuario
 	var pt int
-	var perm string
 	err = sql.ErrNoRows
 	if reDigitos.MatchString(pin) {
-		err = s.db.QueryRow(`SELECT id,nombre,perfil,pin_temporal,permisos FROM usuarios WHERE pin_idx=? AND activo=1`, s.pinIdx(pin)).
-			Scan(&u.ID, &u.Nombre, &u.Perfil, &pt, &perm)
+		err = s.db.QueryRow(`SELECT id,nombre,perfil,pin_temporal FROM usuarios WHERE pin_idx=? AND activo=1`, s.pinIdx(pin)).
+			Scan(&u.ID, &u.Nombre, &u.Perfil, &pt)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		if e := s.registrarFallo(t, "PIN desconocido"); e != nil {
@@ -368,7 +317,7 @@ func (s *Servicio) Login(claveTerminal, pin string) (string, *Sesion, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	return token, &Sesion{Usuario: u, TerminalID: t.ID, hash: h, permisos: setPermisos(perm, u.Perfil)}, nil
+	return token, &Sesion{Usuario: u, TerminalID: t.ID, hash: h}, nil
 }
 
 // Autenticar valida token + clave de la terminal en cada petición.
@@ -377,13 +326,13 @@ func (s *Servicio) Autenticar(claveTerminal, token string) (*Sesion, error) {
 		return nil, ErrNoAutenticado
 	}
 	h := hashSecreto(token)
-	var creada, ultima, tclave, perm string
+	var creada, ultima, tclave string
 	var u Usuario
 	var tid string
 	var pt, ua, ta int
-	err := s.db.QueryRow(`SELECT s.creada,s.ultima,u.id,u.nombre,u.perfil,u.pin_temporal,u.activo,u.permisos,t.id,t.activa,t.clave_hash
+	err := s.db.QueryRow(`SELECT s.creada,s.ultima,u.id,u.nombre,u.perfil,u.pin_temporal,u.activo,t.id,t.activa,t.clave_hash
 		FROM sesiones s JOIN usuarios u ON u.id=s.usuario_id JOIN terminales t ON t.id=s.terminal_id
-		WHERE s.token_hash=? AND s.cerrada=''`, h).Scan(&creada, &ultima, &u.ID, &u.Nombre, &u.Perfil, &pt, &ua, &perm, &tid, &ta, &tclave)
+		WHERE s.token_hash=? AND s.cerrada=''`, h).Scan(&creada, &ultima, &u.ID, &u.Nombre, &u.Perfil, &pt, &ua, &tid, &ta, &tclave)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNoAutenticado
 	}
@@ -402,7 +351,7 @@ func (s *Servicio) Autenticar(claveTerminal, token string) (*Sesion, error) {
 		s.db.Exec(`UPDATE sesiones SET ultima=? WHERE token_hash=?`, s.ts(), h)
 	}
 	u.Activo, u.PinTemporal = true, pt == 1
-	return &Sesion{Usuario: u, TerminalID: tid, hash: h, permisos: setPermisos(perm, u.Perfil)}, nil
+	return &Sesion{Usuario: u, TerminalID: tid, hash: h}, nil
 }
 
 func (s *Servicio) Logout(ses *Sesion) error {
@@ -462,8 +411,8 @@ func (s *Servicio) CrearUsuario(actor *Sesion, nombre string, perfil Perfil, pin
 	u := &Usuario{ID: nuevoID("u"), Nombre: nombre, Perfil: perfil, Activo: true, PinTemporal: true}
 	err := s.tx(func(tx *sql.Tx) error {
 		n := s.ts()
-		if _, err := tx.Exec(`INSERT INTO usuarios(id,nombre,perfil,permisos,pin_idx,pin_temporal,activo,creado,actualizado) VALUES(?,?,?,?,?,1,1,?,?)`,
-			u.ID, u.Nombre, string(u.Perfil), jsonPermisos(Permisos(u.Perfil)), s.pinIdx(pin), n, n); err != nil {
+		if _, err := tx.Exec(`INSERT INTO usuarios(id,nombre,perfil,pin_idx,pin_temporal,activo,creado,actualizado) VALUES(?,?,?,?,1,1,?,?)`,
+			u.ID, u.Nombre, string(u.Perfil), s.pinIdx(pin), n, n); err != nil {
 			return traducir(err)
 		}
 		return s.audit(tx, actor.TerminalID, u.ID, actor.Usuario.ID, "USUARIO_CREADO", string(perfil))
@@ -534,7 +483,7 @@ func (s *Servicio) ActualizarUsuario(actor *Sesion, id string, c Cambios) (*Usua
 		if u.Activo {
 			act = 1
 		}
-		if _, err := tx.Exec(`UPDATE usuarios SET nombre=?,perfil=?,permisos=?,activo=?,actualizado=? WHERE id=?`, u.Nombre, string(u.Perfil), jsonPermisos(Permisos(u.Perfil)), act, s.ts(), id); err != nil {
+		if _, err := tx.Exec(`UPDATE usuarios SET nombre=?,perfil=?,activo=?,actualizado=? WHERE id=?`, u.Nombre, string(u.Perfil), act, s.ts(), id); err != nil {
 			return traducir(err)
 		}
 		// al cambiar perfil o desactivar, las sesiones abiertas dejan de valer
@@ -753,8 +702,8 @@ func (s *Servicio) PrimerGerente(nombre string) (string, error) {
 			return ErrYaInicializado
 		}
 		id, n := nuevoID("u"), s.ts()
-		if _, err := tx.Exec(`INSERT INTO usuarios(id,nombre,perfil,permisos,pin_idx,pin_temporal,activo,creado,actualizado) VALUES(?,?,?,?,?,1,1,?,?)`,
-			id, nombre, string(Gerente), jsonPermisos(Permisos(Gerente)), s.pinIdx(pin), n, n); err != nil {
+		if _, err := tx.Exec(`INSERT INTO usuarios(id,nombre,perfil,pin_idx,pin_temporal,activo,creado,actualizado) VALUES(?,?,?,?,1,1,?,?)`,
+			id, nombre, string(Gerente), s.pinIdx(pin), n, n); err != nil {
 			return err
 		}
 		return s.audit(tx, "", id, "cli", "USUARIO_CREADO", "GERENTE inicial")
@@ -774,23 +723,4 @@ func (s *Servicio) NuevaTerminal(nombre, tipo string) (*Terminal, string, error)
 		return
 	})
 	return t, clave, err
-}
-
-func jsonPermisos(ps []Permiso) string {
-	b, _ := json.Marshal(ps)
-	return string(b)
-}
-
-// setPermisos arma el conjunto de la sesión desde la columna. Si está vacía o dañada, cae al rol de fábrica del
-// perfil (nunca a "todo permitido").
-func setPermisos(js string, perfil Perfil) map[Permiso]bool {
-	var ps []Permiso
-	if js == "" || json.Unmarshal([]byte(js), &ps) != nil {
-		ps = Permisos(perfil)
-	}
-	m := make(map[Permiso]bool, len(ps))
-	for _, p := range ps {
-		m[p] = true
-	}
-	return m
 }

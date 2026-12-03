@@ -56,7 +56,7 @@ Se agrega `origen` (`local` | `bos`) y `version` a `usuarios`, los permisos pasa
 
 ## Plan por PR
 1. Este documento + contrato (`sync-host.md`, `permisos.md`) — hecho.
-2. POS: permisos por usuario (roles de fábrica en modo autónomo) sin cambiar el comportamiento — hecho (`usuarios.permisos`, JSON; lista dañada o vacía cae al rol de fábrica, nunca a "todo permitido").
+2. POS: permisos por usuario (roles de fábrica en modo autónomo) sin cambiar el comportamiento.
 3. POS: usuarios sincronizados desde el BOS, modo BOS, bajas cierran sesiones.
 4. POS: PIN común, cambio sube con versión, conflictos.
 5. POS: terminales sincronizadas desde el BOS.
