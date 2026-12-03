@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"sort"
 	"sync"
 	"time"
 
@@ -329,6 +330,55 @@ func (s *Servicio) Cobrar(id string) (*almacen.Venta, error) {
 }
 
 func (s *Servicio) Obtener(id string) (*almacen.Venta, error) { return s.alm.Obtener(id) }
+
+func (s *Servicio) Listar(f almacen.Filtro) ([]*almacen.Venta, error) { return s.alm.Listar(f) }
+
+func (s *Servicio) Precios() ([]almacen.Precio, error) { return s.alm.Precios() }
+
+var ErrPrecio = errors.New("precio no válido")
+
+// FijarPrecio guarda el precio de lista del POS y avisa a terminales y panel.
+// No se envía al Fusion (ChangeFuelPrice sin verificar): el surtidor cobra el precio del Fusion.
+func (s *Servicio) FijarPrecio(producto int, nombre string, precio float64, por string) error {
+	if producto <= 0 || precio <= 0 || precio > 100000 || math.IsNaN(precio) || nombre == "" {
+		return ErrPrecio
+	}
+	if err := s.alm.FijarPrecio(producto, nombre, precio, por); err != nil {
+		return err
+	}
+	if lista, err := s.alm.Precios(); err == nil {
+		s.bus.Publicar("precios.actualizados", "", lista)
+	}
+	return nil
+}
+
+// Cara es un surtidor con su estado en el Fusion y si el POS puede venderle ahora.
+type Cara struct {
+	Cara       int    `json:"cara"`
+	Estado     string `json:"estado"`  // vocabulario FDC
+	Ocupada    bool   `json:"ocupada"` // el POS tiene una venta activa en la cara
+	Disponible bool   `json:"disponible"`
+}
+
+// Caras lee el estado de los surtidores. Sin Fusion conectado devuelve ErrFCCDesconectado.
+func (s *Servicio) Caras() ([]Cara, error) {
+	c, err := s.cliente()
+	if err != nil {
+		return nil, err
+	}
+	est, err := c.Estados()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Cara, 0, len(est))
+	for n, e := range est {
+		_, errV := s.alm.ActivaDeCara(n)
+		ocupada := errV == nil
+		out = append(out, Cara{n, e, ocupada, !ocupada && (e == "FDC_READY" || e == "FDC_CALLING")})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Cara < out[j].Cara })
+	return out, nil
+}
 
 // reconciliar compara las transacciones y el estado de los surtidores del Fusion con las ventas locales.
 // Se ejecuta al (re)conectar y cada cierto tiempo. Es idempotente.

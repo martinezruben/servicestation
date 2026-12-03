@@ -277,6 +277,75 @@ func nuevaAPI(svc *servicio.Servicio, acc *acceso.Servicio) http.Handler {
 	}))
 
 	// --- ventas: operador y terminal salen de la sesión, no del cuerpo ---
+	mux.HandleFunc("GET /v1/caras", a.protegido("", false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		cs, err := svc.Caras()
+		if err != nil {
+			fallo(w, err)
+			return
+		}
+		responder(w, 200, map[string]any{"caras": cs})
+	}))
+	mux.HandleFunc("GET /v1/precios", a.protegido("", false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		ps, err := svc.Precios()
+		if err != nil {
+			fallo(w, err)
+			return
+		}
+		responder(w, 200, map[string]any{"precios": ps})
+	}))
+	mux.HandleFunc("PUT /v1/precios/{producto}", a.protegido(acceso.PreciosCambiar, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		prod, err := strconv.Atoi(r.PathValue("producto"))
+		if err != nil {
+			responder(w, 400, map[string]string{"error": "producto inválido"})
+			return
+		}
+		var p struct {
+			Nombre string  `json:"nombre"`
+			Precio float64 `json:"precio"`
+		}
+		if !leerJSON(w, r, &p) {
+			return
+		}
+		if err := svc.FijarPrecio(prod, p.Nombre, p.Precio, ses.Usuario.ID); err != nil {
+			fallo(w, err)
+			return
+		}
+		w.WriteHeader(204)
+	}))
+	mux.HandleFunc("GET /v1/ventas", a.protegido("", false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		q := r.URL.Query()
+		f := almacen.Filtro{Estado: venta.Estado(q.Get("estado"))}
+		f.Cara, _ = strconv.Atoi(q.Get("cara"))
+		f.Limite, _ = strconv.Atoi(q.Get("limite"))
+		// quien no ve todas solo lista las suyas; "operador" solo lo respeta quien supervisa
+		if ses.Tiene(acceso.VentaVerTodas) {
+			f.Operador = q.Get("operador")
+		} else {
+			f.Operador = ses.Usuario.ID
+		}
+		vs, err := svc.Listar(f)
+		if err != nil {
+			fallo(w, err)
+			return
+		}
+		out := make([]ventaJSON, len(vs))
+		for i, v := range vs {
+			out[i] = aJSON(v)
+		}
+		responder(w, 200, map[string]any{"ventas": out})
+	}))
+	mux.HandleFunc("GET /v1/ventas/ultima", a.protegido("", false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		vs, err := svc.Listar(almacen.Filtro{Operador: ses.Usuario.ID, Limite: 1}) // la última del propio usuario
+		if err != nil {
+			fallo(w, err)
+			return
+		}
+		if len(vs) == 0 {
+			fallo(w, almacen.ErrNoExiste)
+			return
+		}
+		responder(w, 200, aJSON(vs[0]))
+	}))
 	mux.HandleFunc("GET /v1/eventos", a.protegido("", false, a.eventosWS))
 	mux.HandleFunc("POST /v1/ventas", a.protegido(acceso.VentaCrear, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
 		var p struct {

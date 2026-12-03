@@ -91,6 +91,13 @@ CREATE TABLE IF NOT EXISTS eventos(
   a TEXT NOT NULL,
   detalle TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS precios(
+  producto INTEGER PRIMARY KEY,
+  nombre TEXT NOT NULL,
+  precio REAL NOT NULL,
+  actualizado TEXT NOT NULL,
+  por TEXT NOT NULL DEFAULT ''
+);
 CREATE TABLE IF NOT EXISTS huerfanas(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   ts TEXT NOT NULL,
@@ -209,6 +216,89 @@ func (a *Almacen) Transicion(id string, a2 venta.Estado, detalle string, campos 
 		a.avisar(id)
 	}
 	return nil
+}
+
+// Precio de lista de un producto (el del POS; el surtidor cobra el del Fusion).
+type Precio struct {
+	Producto    int       `json:"producto"`
+	Nombre      string    `json:"nombre"`
+	Precio      float64   `json:"precio"`
+	Actualizado time.Time `json:"actualizado"`
+	Por         string    `json:"por,omitempty"`
+}
+
+func (a *Almacen) FijarPrecio(producto int, nombre string, precio float64, por string) error {
+	_, err := a.db.Exec(`INSERT INTO precios(producto,nombre,precio,actualizado,por) VALUES(?,?,?,?,?)
+		ON CONFLICT(producto) DO UPDATE SET nombre=excluded.nombre, precio=excluded.precio, actualizado=excluded.actualizado, por=excluded.por`,
+		producto, nombre, precio, ahora(), por)
+	return err
+}
+
+func (a *Almacen) Precios() ([]Precio, error) {
+	rows, err := a.db.Query(`SELECT producto,nombre,precio,actualizado,por FROM precios ORDER BY producto`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Precio{}
+	for rows.Next() {
+		var p Precio
+		var ts string
+		if err := rows.Scan(&p.Producto, &p.Nombre, &p.Precio, &ts, &p.Por); err != nil {
+			return nil, err
+		}
+		p.Actualizado, _ = time.Parse(time.RFC3339Nano, ts)
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// Filtro de Listar. Campos en cero = sin filtrar.
+type Filtro struct {
+	Operador string
+	Estado   venta.Estado
+	Cara     int
+	Limite   int // por defecto 20, máximo 100
+}
+
+// Listar devuelve las ventas más recientes primero.
+func (a *Almacen) Listar(f Filtro) ([]*Venta, error) {
+	q := `SELECT ` + cols + ` FROM ventas WHERE 1=1`
+	var args []any
+	if f.Operador != "" {
+		q += ` AND operador=?`
+		args = append(args, f.Operador)
+	}
+	if f.Estado != "" {
+		q += ` AND estado=?`
+		args = append(args, string(f.Estado))
+	}
+	if f.Cara != 0 {
+		q += ` AND cara=?`
+		args = append(args, f.Cara)
+	}
+	if f.Limite <= 0 {
+		f.Limite = 20
+	}
+	if f.Limite > 100 {
+		f.Limite = 100
+	}
+	q += ` ORDER BY creada DESC, rowid DESC LIMIT ?`
+	args = append(args, f.Limite)
+	rows, err := a.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*Venta{}
+	for rows.Next() {
+		v, err := leer(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
 }
 
 func (a *Almacen) Huerfana(cara, seq int, token string, monto, vol float64, estado string) {

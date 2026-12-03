@@ -111,7 +111,8 @@ paths:
         - `venta.estado` {id, cara, estado, forma_pago, monto, volumen, precio}: solo las ventas propias, o todas con permiso venta.ver_todas.
         - `cara.estado` {cara, estado}: estado del surtidor en vocabulario FDC (FDC_STARTED, FDC_FUELLING, ...).
         - `conexion.estado` {fusion_conectado}.
-        Pendientes: `venta.avance` (monto/volumen en curso) y `precios.actualizados`.
+        `precios.actualizados` {lista de precios}: al fijar un precio.
+        Pendiente: `venta.avance` (monto/volumen en curso).
         La sesión se revalida cada 30 s: si se cierra o vence, el POS cierra el socket (código 1008).
         Si el cliente consume demasiado lento, el POS cierra con 1013: reconectar con `desde`.
       parameters:
@@ -119,6 +120,18 @@ paths:
       security: [{sesion: []}]
       responses: {'101': {description: Cambio a WebSocket}, '401': {description: Sesión inválida}}
   /v1/ventas:
+    get:
+      summary: Ventas recientes, la más nueva primero
+      description: |
+        Quien no tiene venta.ver_todas solo ve las suyas (el filtro `operador` se ignora).
+        Por defecto 20, máximo 100.
+      security: [{sesion: []}]
+      parameters:
+        - {name: estado, in: query, required: false, schema: {type: string}}
+        - {name: cara, in: query, required: false, schema: {type: integer}}
+        - {name: operador, in: query, required: false, schema: {type: string}}
+        - {name: limite, in: query, required: false, schema: {type: integer, maximum: 100}}
+      responses: {'200': {description: '{ventas:[Venta]}'}}
     post:
       summary: Crear y preautorizar una venta (operador y terminal salen de la sesión)
       security: [{sesion: []}]
@@ -136,6 +149,11 @@ paths:
                 forma_pago: {type: string, enum: [efectivo, tarjeta, credito, flota]}
                 monto: {type: number}
       responses: {'201': {description: Venta creada}, '409': {description: Cara ocupada}}
+  /v1/ventas/ultima:
+    get:
+      summary: Última venta del usuario de la sesión
+      security: [{sesion: []}]
+      responses: {'200': {description: Venta}, '404': {description: Sin ventas}}
   /v1/ventas/{id}:
     get:
       summary: Estado de una venta (el operario solo ve las suyas; asistente y gerente, todas)
@@ -147,10 +165,38 @@ paths:
       summary: Reimprimir, enviar por correo o generar QR
       parameters: [{name: id, in: path, required: true, schema: {type: string}}]
       responses: {'200': {description: OK}}
+  /v1/caras:
+    get:
+      summary: Surtidores con su estado y si se puede vender ahora
+      description: |
+        `estado` en vocabulario FDC. `ocupada` = el POS tiene una venta activa en la cara.
+        `disponible` = no ocupada y el surtidor está FDC_READY o FDC_CALLING.
+        Sin Fusion conectado responde 503.
+      security: [{sesion: []}]
+      responses: {'200': {description: '{caras:[{cara, estado, ocupada, disponible}]}'}, '503': {description: Fusion sin conexión}}
   /v1/precios:
     get:
-      summary: Precios vigentes
-      responses: {'200': {description: Lista de precios}}
+      summary: Precios de lista del POS
+      description: |
+        Lista informativa del POS por producto. NO se envía al Fusion todavía (ChangeFuelPrice sin verificar):
+        el surtidor cobra el precio del Fusion, y cada venta guarda el precio real que éste informó.
+      security: [{sesion: []}]
+      responses: {'200': {description: '{precios:[{producto, nombre, precio, actualizado, por}]}'}}
+  /v1/precios/{producto}:
+    put:
+      summary: Fijar el precio de lista de un producto (permiso precios.cambiar)
+      description: Publica el evento `precios.actualizados` con la lista completa.
+      security: [{sesion: []}]
+      parameters: [{name: producto, in: path, required: true, schema: {type: integer}}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [nombre, precio]
+              properties: {nombre: {type: string}, precio: {type: number, exclusiveMinimum: 0}}
+      responses: {'204': {description: Guardado}, '400': {description: Producto, nombre o precio no válidos}, '403': {description: Sin permiso}}
 components:
   securitySchemes:
     sesion:
