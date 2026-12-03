@@ -39,7 +39,23 @@ type Venta struct {
 	Actualizada time.Time
 }
 
-type Almacen struct{ db *sql.DB }
+type Almacen struct {
+	db       *sql.DB
+	observar func(*Venta)
+}
+
+// Observar registra una función que se llama (sin candados internos) tras crear una venta o
+// cambiar su estado. Debe llamarse antes de usar el almacén desde varias goroutines.
+func (a *Almacen) Observar(f func(*Venta)) { a.observar = f }
+
+func (a *Almacen) avisar(id string) {
+	if a.observar == nil {
+		return
+	}
+	if v, err := a.Obtener(id); err == nil {
+		a.observar(v)
+	}
+}
 
 const esquema = `
 CREATE TABLE IF NOT EXISTS ventas(
@@ -92,7 +108,7 @@ func Abrir(ruta string) (*Almacen, error) {
 	if _, err := db.Exec(esquema); err != nil {
 		return nil, err
 	}
-	return &Almacen{db}, nil
+	return &Almacen{db: db}, nil
 }
 
 func (a *Almacen) Cerrar() error { return a.db.Close() }
@@ -136,6 +152,9 @@ func (a *Almacen) Crear(v *Venta) (*Venta, bool, error) {
 	}
 	a.evento(v.ID, "", string(venta.Creada), "")
 	r, err := a.Obtener(v.ID)
+	if err == nil && a.observar != nil {
+		a.observar(r)
+	}
 	return r, false, err
 }
 
@@ -183,7 +202,13 @@ func (a *Almacen) Transicion(id string, a2 venta.Estado, detalle string, campos 
 		return err
 	}
 	tx.Exec(`INSERT INTO eventos(venta_id,ts,de,a,detalle) VALUES(?,?,?,?,?)`, id, ahora(), de, string(a2), detalle)
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if de != string(a2) {
+		a.avisar(id)
+	}
+	return nil
 }
 
 func (a *Almacen) Huerfana(cara, seq int, token string, monto, vol float64, estado string) {

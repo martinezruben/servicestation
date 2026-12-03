@@ -42,7 +42,7 @@ paths:
       responses: {'204': {description: Cambiado; se cierran las demás sesiones del usuario}, '400': {description: PIN débil o formato}, '409': {description: PIN en uso}}
   /v1/usuarios:
     get:
-      summary: Listar usuarios (gerente: todos; asistente: operarios y ella misma)
+      summary: "Listar usuarios (gerente: todos; asistente: operarios y ella misma)"
       security: [{sesion: []}]
       responses: {'200': {description: Lista}, '403': {description: Sin permiso}}
     post:
@@ -99,6 +99,25 @@ paths:
       security: [{sesion: []}]
       parameters: [{name: id, in: path, required: true, schema: {type: string}}]
       responses: {'204': {description: Desbloqueada}}
+  /v1/eventos:
+    get:
+      summary: Eventos en vivo (WebSocket)
+      description: |
+        Se abre con GET + Upgrade y las mismas cabeceras que el resto (X-Terminal-Key y Authorization).
+        Parámetro `desde` = último `seq` recibido; sin él se empieza desde ahora.
+        Primer mensaje: `{"tipo":"hola","seq":N,"perdido":bool}`. Si `perdido` es true, hay eventos que el POS
+        ya no recuerda (guarda los últimos 1000): leer el estado actual por REST.
+        Luego llegan `{"seq":N,"tipo":...,"datos":{...}}` en orden:
+        - `venta.estado` {id, cara, estado, forma_pago, monto, volumen, precio}: solo las ventas propias, o todas con permiso venta.ver_todas.
+        - `cara.estado` {cara, estado}: estado del surtidor en vocabulario FDC (FDC_STARTED, FDC_FUELLING, ...).
+        - `conexion.estado` {fusion_conectado}.
+        Pendientes: `venta.avance` (monto/volumen en curso) y `precios.actualizados`.
+        La sesión se revalida cada 30 s: si se cierra o vence, el POS cierra el socket (código 1008).
+        Si el cliente consume demasiado lento, el POS cierra con 1013: reconectar con `desde`.
+      parameters:
+        - {name: desde, in: query, required: false, schema: {type: integer, format: int64}}
+      security: [{sesion: []}]
+      responses: {'101': {description: Cambio a WebSocket}, '401': {description: Sesión inválida}}
   /v1/ventas:
     post:
       summary: Crear y preautorizar una venta (operador y terminal salen de la sesión)

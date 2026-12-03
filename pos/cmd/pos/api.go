@@ -277,6 +277,7 @@ func nuevaAPI(svc *servicio.Servicio, acc *acceso.Servicio) http.Handler {
 	}))
 
 	// --- ventas: operador y terminal salen de la sesión, no del cuerpo ---
+	mux.HandleFunc("GET /v1/eventos", a.protegido("", false, a.eventosWS))
 	mux.HandleFunc("POST /v1/ventas", a.protegido(acceso.VentaCrear, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
 		var p struct {
 			RequestID string  `json:"request_id"`
