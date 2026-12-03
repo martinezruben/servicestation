@@ -44,6 +44,6 @@ Dueño: Ruben (Santo Domingo). Idioma de trabajo: **español**. Respuestas corta
 3. Cancelar autorizaciones sin usar: `DELETE /v1/ventas/{id}` y estado CANCELANDO ya existen y retienen la cara; falta el comando que anula la autorización en el Fusion (`Conector.Cancelar`, pregunta 19 a Wayne).
 4. Probar surtidores reales/simulados en el lazo; ajustar formatos.
 5. Configurar el Fusion de laboratorio: autoservicio, pesos, precios, tanques.
-6. Sincronización de precios host → POS → Fusion, inmediata o programada (diseño en `docs/SINCRONIZACION_PRECIOS.md`; falta verificar el formato del Fusion y el host).
+6. Sincronización de precios host → POS → Fusion, inmediata o programada (`docs/SINCRONIZACION_PRECIOS.md`). Lado del POS hecho contra el simulador (órdenes, planificador, verificación); falta verificar `ChangeFuelPrice`/`GetFuelPrices` contra el Fusion real, el host y su autenticación.
 7. Tarjetas AZUL/CardNET, flota, e-CF DGII, reportes, TG, host, panel, app Android.
 8. Adaptador del Message Router: hecho el marco, la conexión, la suscripción y el ECHO (`pos/internal/router`). Falta traducir respuestas y eventos, y autorizar/limpiar. Antes: correr `bin/sonda -host 192.168.1.20 -modo router` y mandar el log (formato de respuestas, nombre del mensaje de vida, REQ_PUMP_AUTH).

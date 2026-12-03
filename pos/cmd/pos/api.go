@@ -55,6 +55,8 @@ func fallo(w http.ResponseWriter, err error) {
 	case errors.Is(err, acceso.ErrPINEnUso), errors.Is(err, acceso.ErrNombreEnUso), errors.Is(err, acceso.ErrAutoModificacion),
 		errors.Is(err, almacen.ErrCaraOcupada), errors.Is(err, servicio.ErrEstado), errors.As(err, &et):
 		code = http.StatusConflict
+	case errors.Is(err, servicio.ErrOrdenEstado), errors.Is(err, almacen.ErrTransicionOrden):
+		code = http.StatusConflict
 	case errors.Is(err, servicio.ErrFCCDesconectado):
 		code = http.StatusServiceUnavailable
 	}
@@ -293,6 +295,8 @@ func nuevaAPI(svc *servicio.Servicio, acc *acceso.Servicio) http.Handler {
 		}
 		responder(w, 200, map[string]any{"precios": ps})
 	}))
+	// El cambio manual pasa por el mismo camino que el del host: orden inmediata de origen "local".
+	// El precio de lista solo cambia cuando el Fusion confirma, así que responde 202.
 	mux.HandleFunc("PUT /v1/precios/{producto}", a.protegido(acceso.PreciosCambiar, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
 		prod, err := strconv.Atoi(r.PathValue("producto"))
 		if err != nil {
@@ -306,11 +310,62 @@ func nuevaAPI(svc *servicio.Servicio, acc *acceso.Servicio) http.Handler {
 		if !leerJSON(w, r, &p) {
 			return
 		}
-		if err := svc.FijarPrecio(prod, p.Nombre, p.Precio, ses.Usuario.ID); err != nil {
+		if p.Nombre == "" {
+			responder(w, 400, map[string]string{"error": "falta el nombre del producto"})
+			return
+		}
+		o, _, err := svc.RecibirOrden(servicio.PedidoOrden{Origen: "local", Por: ses.Usuario.ID,
+			Items: []almacen.ItemPrecio{{Producto: prod, Nombre: p.Nombre, Precio: p.Precio}}})
+		if err != nil {
 			fallo(w, err)
 			return
 		}
-		w.WriteHeader(204)
+		responder(w, 202, o)
+	}))
+	mux.HandleFunc("POST /v1/precios/ordenes", a.protegido(acceso.PreciosCambiar, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		var p struct {
+			ID        string               `json:"id"`
+			AplicarEn *time.Time           `json:"aplicar_en"` // RFC 3339 con zona; vacío = inmediato
+			Items     []almacen.ItemPrecio `json:"items"`
+		}
+		if !leerJSON(w, r, &p) {
+			return
+		}
+		o, existia, err := svc.RecibirOrden(servicio.PedidoOrden{ID: p.ID, Items: p.Items, AplicarEn: p.AplicarEn, Origen: "host", Por: ses.Usuario.ID})
+		if err != nil {
+			fallo(w, err)
+			return
+		}
+		code := 201
+		if existia {
+			code = 200
+		}
+		responder(w, code, o)
+	}))
+	mux.HandleFunc("GET /v1/precios/ordenes", a.protegido(acceso.PreciosCambiar, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		lim, _ := strconv.Atoi(r.URL.Query().Get("limite"))
+		os_, err := svc.Ordenes(r.URL.Query().Get("estado"), lim)
+		if err != nil {
+			fallo(w, err)
+			return
+		}
+		responder(w, 200, map[string]any{"ordenes": os_})
+	}))
+	mux.HandleFunc("GET /v1/precios/ordenes/{id}", a.protegido(acceso.PreciosCambiar, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		o, err := svc.Orden(r.PathValue("id"))
+		if err != nil {
+			fallo(w, err)
+			return
+		}
+		responder(w, 200, o)
+	}))
+	mux.HandleFunc("DELETE /v1/precios/ordenes/{id}", a.protegido(acceso.PreciosCambiar, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		o, err := svc.CancelarOrden(r.PathValue("id"))
+		if err != nil {
+			fallo(w, err)
+			return
+		}
+		responder(w, 200, o)
 	}))
 	mux.HandleFunc("GET /v1/ventas", a.protegido("", false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
 		q := r.URL.Query()

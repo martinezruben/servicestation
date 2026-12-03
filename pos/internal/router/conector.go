@@ -43,3 +43,5 @@ func (a *Adaptador) Totales() ([]fcc.Totalizador, error)               { return 
 func (a *Adaptador) Detalles() ([]fcc.VentaFCC, error)                 { return nil, fcc.ErrNoImplementado }
 func (a *Adaptador) Estados() (map[int]string, error)                  { return nil, fcc.ErrNoImplementado }
 func (a *Adaptador) Cancelar(int) error                                { return fcc.ErrNoImplementado }
+func (a *Adaptador) CambiarPrecios(map[int]float64) error              { return fcc.ErrNoImplementado }
+func (a *Adaptador) Precios() (map[int]float64, error)                 { return nil, fcc.ErrNoImplementado }

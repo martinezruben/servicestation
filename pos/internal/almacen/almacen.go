@@ -3,7 +3,9 @@ package almacen
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"sort"
 	"strings"
 	"time"
 
@@ -40,8 +42,9 @@ type Venta struct {
 }
 
 type Almacen struct {
-	db       *sql.DB
-	observar func(*Venta)
+	db            *sql.DB
+	observar      func(*Venta)
+	observarOrden func(*OrdenPrecio)
 }
 
 // Observar registra una función que se llama (sin candados internos) tras crear una venta o
@@ -98,6 +101,23 @@ CREATE TABLE IF NOT EXISTS precios(
   precio REAL NOT NULL,
   actualizado TEXT NOT NULL,
   por TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS ordenes_precio(
+  id TEXT PRIMARY KEY,
+  origen TEXT NOT NULL,
+  por TEXT NOT NULL DEFAULT '',
+  aplicar_en TEXT NOT NULL DEFAULT '',
+  estado TEXT NOT NULL,
+  items TEXT NOT NULL,
+  antes TEXT NOT NULL DEFAULT '',
+  despues TEXT NOT NULL DEFAULT '',
+  intentos INTEGER NOT NULL DEFAULT 0,
+  motivo TEXT NOT NULL DEFAULT '',
+  recibida TEXT NOT NULL,
+  enviada TEXT NOT NULL DEFAULT '',
+  aplicada TEXT NOT NULL DEFAULT '',
+  atraso_seg INTEGER NOT NULL DEFAULT 0,
+  proximo TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS huerfanas(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -178,6 +198,12 @@ func (a *Almacen) PorRequest(rid string) (*Venta, error) {
 }
 func (a *Almacen) PorToken(t string) (*Venta, error) {
 	return leer(a.db.QueryRow(`SELECT `+cols+` FROM ventas WHERE token=?`, t))
+}
+
+// VentasActivas cuenta las ventas que hoy ocupan una cara.
+func (a *Almacen) VentasActivas() (n int) {
+	a.db.QueryRow(`SELECT COUNT(*) FROM ventas WHERE estado IN ('CREADA','AUTORIZANDO','AUTORIZADA','CANCELANDO','ABIERTA','DESPACHANDO')`).Scan(&n)
+	return n
 }
 
 // ActivaDeCara devuelve la venta que ocupa la cara, si existe.
@@ -350,3 +376,204 @@ func (a *Almacen) PorSeq(cara, seq int) (*Venta, error) {
 
 // DB expone la conexión para paquetes que comparten la misma base (acceso).
 func (a *Almacen) DB() *sql.DB { return a.db }
+
+// --- Órdenes de cambio de precio (host → POS → Fusion) ---
+
+const (
+	OrdRecibida   = "RECIBIDA"
+	OrdProgramada = "PROGRAMADA"
+	OrdEnviando   = "ENVIANDO"
+	OrdAplicada   = "APLICADA"
+	OrdFallida    = "FALLIDA"
+	OrdCancelada  = "CANCELADA"
+)
+
+var ErrTransicionOrden = errors.New("la orden de precio no está en un estado que permita esto")
+
+type ItemPrecio struct {
+	Producto int     `json:"producto"`
+	Nombre   string  `json:"nombre,omitempty"`
+	Precio   float64 `json:"precio"`
+}
+
+// OrdenPrecio es un cambio de precios pedido por el host o por un usuario de la estación.
+// AplicarEn nil = inmediato (en cuanto el POS la recibe).
+type OrdenPrecio struct {
+	ID        string          `json:"id"`
+	Origen    string          `json:"origen"` // host | local
+	Por       string          `json:"por,omitempty"`
+	AplicarEn *time.Time      `json:"aplicar_en,omitempty"`
+	Estado    string          `json:"estado"`
+	Items     []ItemPrecio    `json:"items"`
+	Antes     map[int]float64 `json:"antes,omitempty"`   // lectura del Fusion antes de cambiar
+	Despues   map[int]float64 `json:"despues,omitempty"` // lectura del Fusion tras cambiar
+	Intentos  int             `json:"intentos"`
+	Motivo    string          `json:"motivo,omitempty"`
+	Recibida  time.Time       `json:"recibida"`
+	Enviada   *time.Time      `json:"enviada,omitempty"`
+	Aplicada  *time.Time      `json:"aplicada,omitempty"`
+	AtrasoSeg int             `json:"atraso_seg,omitempty"` // cuánto después de su hora se aplicó
+	Proximo   time.Time       `json:"-"`                    // no reintentar antes de
+}
+
+// Efectiva es la hora que ordena la cola: la programada, o la de recepción si es inmediata.
+func (o *OrdenPrecio) Efectiva() time.Time {
+	if o.AplicarEn != nil {
+		return *o.AplicarEn
+	}
+	return o.Recibida
+}
+
+func tsOpc(s string) *time.Time {
+	if s == "" {
+		return nil
+	}
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		return nil
+	}
+	return &t
+}
+
+func fmtOpc(t *time.Time) string {
+	if t == nil {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339Nano)
+}
+
+const colsOrden = `id,origen,por,aplicar_en,estado,items,antes,despues,intentos,motivo,recibida,enviada,aplicada,atraso_seg,proximo`
+
+func leerOrden(r escaner) (*OrdenPrecio, error) {
+	var o OrdenPrecio
+	var ap, items, antes, desp, rec, env, apl, prox string
+	if err := r.Scan(&o.ID, &o.Origen, &o.Por, &ap, &o.Estado, &items, &antes, &desp, &o.Intentos, &o.Motivo, &rec, &env, &apl, &o.AtrasoSeg, &prox); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNoExiste
+		}
+		return nil, err
+	}
+	o.AplicarEn = tsOpc(ap)
+	o.Enviada, o.Aplicada = tsOpc(env), tsOpc(apl)
+	o.Recibida, _ = time.Parse(time.RFC3339Nano, rec)
+	if t := tsOpc(prox); t != nil {
+		o.Proximo = *t
+	}
+	json.Unmarshal([]byte(items), &o.Items)
+	if antes != "" {
+		json.Unmarshal([]byte(antes), &o.Antes)
+	}
+	if desp != "" {
+		json.Unmarshal([]byte(desp), &o.Despues)
+	}
+	return &o, nil
+}
+
+// ObservarOrden avisa tras crear una orden o cambiar su estado.
+func (a *Almacen) ObservarOrden(f func(*OrdenPrecio)) { a.observarOrden = f }
+
+func (a *Almacen) avisarOrden(id string) {
+	if a.observarOrden == nil {
+		return
+	}
+	if o, err := a.Orden(id); err == nil {
+		a.observarOrden(o)
+	}
+}
+
+// CrearOrden guarda la orden. Si el id ya existe devuelve la existente (idempotencia) y existia=true.
+func (a *Almacen) CrearOrden(o *OrdenPrecio) (*OrdenPrecio, bool, error) {
+	items, _ := json.Marshal(o.Items)
+	_, err := a.db.Exec(`INSERT INTO ordenes_precio(id,origen,por,aplicar_en,estado,items,recibida) VALUES(?,?,?,?,?,?,?)`,
+		o.ID, o.Origen, o.Por, fmtOpc(o.AplicarEn), OrdRecibida, string(items), ahora())
+	if err != nil {
+		if strings.Contains(err.Error(), "ordenes_precio.id") || strings.Contains(err.Error(), "PRIMARY") {
+			ex, e2 := a.Orden(o.ID)
+			return ex, true, e2
+		}
+		return nil, false, err
+	}
+	a.avisarOrden(o.ID)
+	r, err := a.Orden(o.ID)
+	return r, false, err
+}
+
+func (a *Almacen) Orden(id string) (*OrdenPrecio, error) {
+	return leerOrden(a.db.QueryRow(`SELECT `+colsOrden+` FROM ordenes_precio WHERE id=?`, id))
+}
+
+// Ordenes lista las más recientes primero; estado vacío = todas. Máximo 100.
+func (a *Almacen) Ordenes(estado string, limite int) ([]*OrdenPrecio, error) {
+	if limite <= 0 || limite > 100 {
+		limite = 50
+	}
+	q := `SELECT ` + colsOrden + ` FROM ordenes_precio`
+	var args []any
+	if estado != "" {
+		q += ` WHERE estado=?`
+		args = append(args, estado)
+	}
+	q += ` ORDER BY recibida DESC, rowid DESC LIMIT ?`
+	args = append(args, limite)
+	return a.consultarOrdenes(q, args...)
+}
+
+// OrdenesPendientes devuelve las que aún no terminan, en el orden en que deben aplicarse.
+func (a *Almacen) OrdenesPendientes() ([]*OrdenPrecio, error) {
+	out, err := a.consultarOrdenes(`SELECT ` + colsOrden + ` FROM ordenes_precio WHERE estado IN ('RECIBIDA','PROGRAMADA','ENVIANDO')`)
+	if err != nil {
+		return nil, err
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if !out[i].Efectiva().Equal(out[j].Efectiva()) {
+			return out[i].Efectiva().Before(out[j].Efectiva())
+		}
+		return out[i].Recibida.Before(out[j].Recibida)
+	})
+	return out, nil
+}
+
+func (a *Almacen) consultarOrdenes(q string, args ...any) ([]*OrdenPrecio, error) {
+	rows, err := a.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*OrdenPrecio{}
+	for rows.Next() {
+		o, err := leerOrden(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+// ActualizarOrden cambia el estado solo si la orden está hoy en uno de los estados `desde`
+// (así una cancelación y la aplicación no se pisan). campos son columnas a escribir.
+func (a *Almacen) ActualizarOrden(id string, desde []string, hacia string, campos map[string]any) error {
+	set := []string{"estado=?"}
+	args := []any{hacia}
+	for k, v := range campos {
+		set = append(set, k+"=?")
+		args = append(args, v)
+	}
+	marcas := strings.TrimSuffix(strings.Repeat("?,", len(desde)), ",")
+	args = append(args, id)
+	for _, d := range desde {
+		args = append(args, d)
+	}
+	r, err := a.db.Exec(`UPDATE ordenes_precio SET `+strings.Join(set, ",")+` WHERE id=? AND estado IN (`+marcas+`)`, args...)
+	if err != nil {
+		return err
+	}
+	if n, _ := r.RowsAffected(); n == 0 {
+		if _, err := a.Orden(id); err != nil {
+			return err
+		}
+		return ErrTransicionOrden
+	}
+	a.avisarOrden(id)
+	return nil
+}

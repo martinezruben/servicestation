@@ -40,6 +40,11 @@ type mensaje struct {
 	POS         struct {
 		InterfaceVersion string      `xml:"InterfaceVersion"`
 		Device           deviceClass `xml:"DeviceClass"`
+		// SIN VERIFICAR contra el Fusion de Wayne: forma de ChangeFuelPrice.
+		Prices []struct {
+			ProductNo string `xml:"ProductNo,attr"`
+			UnitPrice string `xml:"UnitPrice,attr"`
+		} `xml:"FuelPrices>Price"`
 	} `xml:"POSdata"`
 }
 
@@ -78,14 +83,20 @@ type fcc struct {
 	ventas     []*venta
 	seq        int
 	sesiones   map[*sesion]bool
-	precio     float64
+	precios    map[int]float64 // precio vigente por producto
 	tInicio    time.Duration
 	tDespacho  time.Duration
 	prodNozzle [3]int
 }
 
+var productosConocidos = []int{3, 6, 7, 8, 9}
+
 func nuevo(estado string, precio float64, tIni, tDes time.Duration) *fcc {
-	f := &fcc{sesiones: map[*sesion]bool{}, precio: precio, tInicio: tIni, tDespacho: tDes, seq: 120300, prodNozzle: [3]int{3, 6, 8}}
+	pr := map[int]float64{}
+	for _, p := range productosConocidos {
+		pr[p] = precio
+	}
+	f := &fcc{sesiones: map[*sesion]bool{}, precios: pr, tInicio: tIni, tDespacho: tDes, seq: 120300, prodNozzle: [3]int{3, 6, 8}}
 	for i := range f.surt {
 		f.surt[i] = &surtidor{Estado: estado}
 	}
@@ -268,6 +279,46 @@ func (f *fcc) manejar(s *sesion, m *mensaje) {
 		s.enviar(resp(m, "Success", "        <VolumeUnit>Gallons</VolumeUnit>\n        <CurrencyCode>USD</CurrencyCode>\n        <LevelUnit>inch</LevelUnit>\n        <TemperatureUnit>Far</TemperatureUnit>\n        <CountryCode>0001</CountryCode>\n        <ErrorCode>ERRCD_OK</ErrorCode>\n"))
 	case "GetProductTable":
 		s.enviar(resp(m, "Success", "        <FuelProducts>\n            <Product ProductNo=\"3\" ProductName=\"Gasolina Excellium\" />\n            <Product ProductNo=\"6\" ProductName=\"Gasolina Regular\" />\n            <Product ProductNo=\"7\" ProductName=\"Diesel Regular\" />\n            <Product ProductNo=\"8\" ProductName=\"Diesel Excellium\" />\n            <Product ProductNo=\"9\" ProductName=\"Gasolina Racing X\" />\n        </FuelProducts>\n        <ErrorCode>ERRCD_OK</ErrorCode>\n"))
+	case "GetFuelPrices": // SIN VERIFICAR: nombre y forma
+		var b strings.Builder
+		b.WriteString("        <FuelPrices>\n")
+		f.mu.Lock()
+		for _, p := range productosConocidos {
+			fmt.Fprintf(&b, "            <Price ProductNo=\"%d\" UnitPrice=\"%.3f\" />\n", p, f.precios[p])
+		}
+		f.mu.Unlock()
+		b.WriteString("        </FuelPrices>\n        <ErrorCode>ERRCD_OK</ErrorCode>\n")
+		s.enviar(resp(m, "Success", b.String()))
+	case "ChangeFuelPrice": // SIN VERIFICAR: nombre y forma. Todo o nada.
+		nuevos := map[int]float64{}
+		codigo := "ERRCD_OK"
+		for _, p := range m.POS.Prices {
+			prod := atoi(p.ProductNo)
+			var v float64
+			fmt.Sscanf(p.UnitPrice, "%f", &v)
+			f.mu.Lock()
+			_, existe := f.precios[prod]
+			f.mu.Unlock()
+			switch {
+			case !existe:
+				codigo = "ERRCD_BADPROD"
+			case v <= 0:
+				codigo = "ERRCD_BADVAL"
+			default:
+				nuevos[prod] = v
+			}
+		}
+		if len(m.POS.Prices) == 0 {
+			codigo = "ERRCD_BADVAL"
+		}
+		if codigo == "ERRCD_OK" {
+			f.mu.Lock()
+			for k, v := range nuevos {
+				f.precios[k] = v
+			}
+			f.mu.Unlock()
+		}
+		s.enviar(resp(m, "Success", "        <ErrorCode>"+codigo+"</ErrorCode>\n"))
 	case "GetModeTable":
 		s.enviar(resp(m, "Success", "        <FuelMode ModeNo=\"1\" ModeName=\"fuelm01\" />\n        <ErrorCode>ERRCD_OK</ErrorCode>\n"))
 	case "GetTLGConfiguration":
@@ -374,15 +425,16 @@ func (f *fcc) manejar(s *sesion, m *mensaje) {
 		var monto, vol float64
 		fmt.Sscanf(d.MaxTrxAmount, "%f", &monto)
 		fmt.Sscanf(d.MaxTrxVolume, "%f", &vol)
+		pp := f.precios[prod]
 		if monto == 0 && vol > 0 {
-			monto = vol * f.precio
+			monto = vol * pp
 		}
 		if monto == 0 {
 			monto = 20
 		}
-		vol = monto / f.precio
+		vol = monto / pp
 		f.seq++
-		v := &venta{Seq: f.seq, Pump: i, Nozzle: nozzle, Producto: prod, Monto: monto, Volumen: vol, Precio: f.precio, Token: d.ReleaseToken, AuthBy: m.App}
+		v := &venta{Seq: f.seq, Pump: i, Nozzle: nozzle, Producto: prod, Monto: monto, Volumen: vol, Precio: pp, Token: d.ReleaseToken, AuthBy: m.App}
 		sp.Estado = "FDC_AUTHORISED"
 		x := f.fpStateChange(i)
 		f.mu.Unlock()

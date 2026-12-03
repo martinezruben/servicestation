@@ -1,10 +1,6 @@
 package servicio
 
-import (
-	"testing"
-
-	"estacion/pos/internal/almacen"
-)
+import "testing"
 
 func TestCarasDisponiblesYOcupadas(t *testing.T) {
 	addr := libre(t)
@@ -36,37 +32,5 @@ func TestCarasSinFusion(t *testing.T) {
 	s, _ := nuevoServicioSinFusion(t)
 	if _, err := s.Caras(); err != ErrFCCDesconectado {
 		t.Fatalf("esperaba ErrFCCDesconectado, got %v", err)
-	}
-}
-
-func TestPreciosGuardaYAvisa(t *testing.T) {
-	s, _ := nuevoServicioSinFusion(t)
-	sub, _, _ := s.Eventos().Suscribir(0)
-	defer sub.Cerrar()
-	for _, c := range []struct {
-		p      int
-		n      string
-		precio float64
-	}{{0, "x", 1}, {3, "", 1}, {3, "Gasolina", 0}, {3, "Gasolina", -5}} {
-		if err := s.FijarPrecio(c.p, c.n, c.precio, "u"); err != ErrPrecio {
-			t.Errorf("%+v debía ser inválido, got %v", c, err)
-		}
-	}
-	if err := s.FijarPrecio(3, "Gasolina Premium", 295.5, "u1"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.FijarPrecio(3, "Gasolina Premium", 300, "u2"); err != nil { // actualiza, no duplica
-		t.Fatal(err)
-	}
-	ps, _ := s.Precios()
-	if len(ps) != 1 || ps[0].Precio != 300 || ps[0].Por != "u2" {
-		t.Fatalf("%+v", ps)
-	}
-	e := <-sub.C
-	if e.Tipo != "precios.actualizados" {
-		t.Fatalf("%+v", e)
-	}
-	if l := e.Datos.([]almacen.Precio); l[0].Precio != 295.5 {
-		t.Fatalf("el primer evento debía traer 295.5: %+v", l)
 	}
 }
