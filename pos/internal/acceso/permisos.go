@@ -54,8 +54,9 @@ func (p Perfil) Valido() bool { _, ok := permisos[p]; return ok }
 // Permisos devuelve la lista de permisos del perfil.
 func Permisos(p Perfil) []Permiso { return append([]Permiso(nil), permisos[p]...) }
 
+// tiene: permiso de FÁBRICA del perfil (los perfiles guardados en la tabla `perfiles` pueden diferir).
 func (p Perfil) tiene(x Permiso) bool {
-	for _, q := range permisos[p] {
+	for _, q := range Permisos(p) {
 		if q == x {
 			return true
 		}

@@ -128,7 +128,7 @@ type sesionJSON struct {
 }
 
 func aSesion(tok string, s *acceso.Sesion) sesionJSON {
-	return sesionJSON{tok, s.Usuario, s.TerminalID, acceso.Permisos(s.Usuario.Perfil), s.Usuario.PinTemporal}
+	return sesionJSON{tok, s.Usuario, s.TerminalID, s.ListaPermisos(), s.Usuario.PinTemporal}
 }
 
 // operadorAsignable: el supervisor solo asigna a usuarios activos que él puede ver (el asistente, operarios y él mismo).

@@ -8,10 +8,12 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 )
@@ -60,9 +62,21 @@ type Sesion struct {
 	Usuario    Usuario
 	TerminalID string
 	hash       string
+	permisos   map[Permiso]bool
 }
 
-func (s *Sesion) Tiene(p Permiso) bool { return s.Usuario.Perfil.tiene(p) }
+// Tiene: los permisos son los de su PERFIL (tabla perfiles) al momento de la petición.
+func (s *Sesion) Tiene(p Permiso) bool { return s.permisos[p] }
+
+// ListaPermisos devuelve los permisos de su perfil, ordenados.
+func (s *Sesion) ListaPermisos() []Permiso {
+	out := make([]Permiso, 0, len(s.permisos))
+	for p := range s.permisos {
+		out = append(out, p)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
 
 type Servicio struct {
 	db          *sql.DB
@@ -87,6 +101,15 @@ CREATE TABLE IF NOT EXISTS usuarios(
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_usuario_pin ON usuarios(pin_idx) WHERE activo=1;
 CREATE UNIQUE INDEX IF NOT EXISTS ux_usuario_nombre ON usuarios(lower(nombre)) WHERE activo=1;
+-- RBAC: el permiso lo tiene el PERFIL (rol); el usuario solo tiene un perfil. En modo autónomo hay tres perfiles de
+-- fábrica; con el BOS, el BOS define los perfiles y sus permisos y bajan al POS (docs/USUARIOS_BOS.md).
+CREATE TABLE IF NOT EXISTS perfiles(
+  nombre TEXT PRIMARY KEY,
+  permisos TEXT NOT NULL,
+  version INTEGER NOT NULL DEFAULT 0,
+  origen TEXT NOT NULL DEFAULT 'fabrica',
+  actualizado TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS terminales(
   id TEXT PRIMARY KEY,
   nombre TEXT NOT NULL,
@@ -121,6 +144,13 @@ CREATE TABLE IF NOT EXISTS accesos(
 func Nuevo(db *sql.DB) (*Servicio, error) {
 	if _, err := db.Exec(esquema); err != nil {
 		return nil, err
+	}
+	// perfiles de fábrica: solo se crean los que faltan; nunca pisan un perfil ya guardado (p. ej. uno que bajó del BOS)
+	for perfil := range permisos {
+		if _, err := db.Exec(`INSERT OR IGNORE INTO perfiles(nombre,permisos,origen,actualizado) VALUES(?,?,'fabrica',?)`,
+			string(perfil), jsonPermisos(Permisos(perfil)), time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+			return nil, err
+		}
 	}
 	var v string
 	err := db.QueryRow(`SELECT valor FROM config_acceso WHERE clave='secreto_pin'`).Scan(&v)
@@ -282,10 +312,12 @@ func (s *Servicio) Login(claveTerminal, pin string) (string, *Sesion, error) {
 	}
 	var u Usuario
 	var pt int
+	var perm string
 	err = sql.ErrNoRows
 	if reDigitos.MatchString(pin) {
-		err = s.db.QueryRow(`SELECT id,nombre,perfil,pin_temporal FROM usuarios WHERE pin_idx=? AND activo=1`, s.pinIdx(pin)).
-			Scan(&u.ID, &u.Nombre, &u.Perfil, &pt)
+		err = s.db.QueryRow(`SELECT u.id,u.nombre,u.perfil,u.pin_temporal,COALESCE(p.permisos,'') FROM usuarios u LEFT JOIN perfiles p ON p.nombre=u.perfil
+			WHERE u.pin_idx=? AND u.activo=1`, s.pinIdx(pin)).
+			Scan(&u.ID, &u.Nombre, &u.Perfil, &pt, &perm)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		if e := s.registrarFallo(t, "PIN desconocido"); e != nil {
@@ -317,7 +349,7 @@ func (s *Servicio) Login(claveTerminal, pin string) (string, *Sesion, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	return token, &Sesion{Usuario: u, TerminalID: t.ID, hash: h}, nil
+	return token, &Sesion{Usuario: u, TerminalID: t.ID, hash: h, permisos: setPermisos(perm)}, nil
 }
 
 // Autenticar valida token + clave de la terminal en cada petición.
@@ -326,13 +358,14 @@ func (s *Servicio) Autenticar(claveTerminal, token string) (*Sesion, error) {
 		return nil, ErrNoAutenticado
 	}
 	h := hashSecreto(token)
-	var creada, ultima, tclave string
+	var creada, ultima, tclave, perm string
 	var u Usuario
 	var tid string
 	var pt, ua, ta int
-	err := s.db.QueryRow(`SELECT s.creada,s.ultima,u.id,u.nombre,u.perfil,u.pin_temporal,u.activo,t.id,t.activa,t.clave_hash
+	err := s.db.QueryRow(`SELECT s.creada,s.ultima,u.id,u.nombre,u.perfil,u.pin_temporal,u.activo,COALESCE(p.permisos,''),t.id,t.activa,t.clave_hash
 		FROM sesiones s JOIN usuarios u ON u.id=s.usuario_id JOIN terminales t ON t.id=s.terminal_id
-		WHERE s.token_hash=? AND s.cerrada=''`, h).Scan(&creada, &ultima, &u.ID, &u.Nombre, &u.Perfil, &pt, &ua, &tid, &ta, &tclave)
+		LEFT JOIN perfiles p ON p.nombre=u.perfil
+		WHERE s.token_hash=? AND s.cerrada=''`, h).Scan(&creada, &ultima, &u.ID, &u.Nombre, &u.Perfil, &pt, &ua, &perm, &tid, &ta, &tclave)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNoAutenticado
 	}
@@ -351,7 +384,7 @@ func (s *Servicio) Autenticar(claveTerminal, token string) (*Sesion, error) {
 		s.db.Exec(`UPDATE sesiones SET ultima=? WHERE token_hash=?`, s.ts(), h)
 	}
 	u.Activo, u.PinTemporal = true, pt == 1
-	return &Sesion{Usuario: u, TerminalID: tid, hash: h}, nil
+	return &Sesion{Usuario: u, TerminalID: tid, hash: h, permisos: setPermisos(perm)}, nil
 }
 
 func (s *Servicio) Logout(ses *Sesion) error {
@@ -723,4 +756,44 @@ func (s *Servicio) NuevaTerminal(nombre, tipo string) (*Terminal, string, error)
 		return
 	})
 	return t, clave, err
+}
+
+func jsonPermisos(ps []Permiso) string {
+	b, _ := json.Marshal(ps)
+	return string(b)
+}
+
+// setPermisos arma el conjunto de la sesión desde la lista del perfil. Perfil inexistente, lista vacía o dañada
+// = sin ningún permiso (la salida segura es negar).
+func setPermisos(js string) map[Permiso]bool {
+	var ps []Permiso
+	if js == "" || json.Unmarshal([]byte(js), &ps) != nil {
+		return map[Permiso]bool{}
+	}
+	m := make(map[Permiso]bool, len(ps))
+	for _, p := range ps {
+		m[p] = true
+	}
+	return m
+}
+
+// GuardarPerfil crea o reemplaza los permisos de un perfil (origen "bos" cuando baja del BOS). Los usuarios con ese
+// perfil lo ven en su siguiente petición: el permiso es del perfil, no del usuario. Una versión menor o igual a la
+// guardada se ignora (la sincronización es idempotente); devuelve si se aplicó.
+func (s *Servicio) GuardarPerfil(nombre string, perms []Permiso, version int, origen string) (bool, error) {
+	if nombre == "" {
+		return false, errors.New("perfil sin nombre")
+	}
+	var v int
+	err := s.db.QueryRow(`SELECT version FROM perfiles WHERE nombre=?`, nombre).Scan(&v)
+	if err == nil && version <= v {
+		return false, nil
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	_, err = s.db.Exec(`INSERT INTO perfiles(nombre,permisos,version,origen,actualizado) VALUES(?,?,?,?,?)
+		ON CONFLICT(nombre) DO UPDATE SET permisos=excluded.permisos,version=excluded.version,origen=excluded.origen,actualizado=excluded.actualizado`,
+		nombre, jsonPermisos(perms), version, origen, s.ts())
+	return err == nil, err
 }

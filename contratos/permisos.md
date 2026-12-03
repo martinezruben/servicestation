@@ -1,6 +1,6 @@
 # Catálogo de permisos del POS
 
-Los permisos son códigos fijos definidos por el producto; el BOS los combina en roles (RBAC) y envía a cada estación la lista efectiva de cada usuario (`docs/USUARIOS_BOS.md`). El POS ignora los códigos que no conoce.
+Los permisos son códigos fijos definidos por el producto; el BOS los combina en roles (RBAC) y envía a cada estación los perfiles con su lista de permisos (el usuario solo tiene un perfil) (`docs/USUARIOS_BOS.md`). El POS ignora los códigos que no conoce.
 **Versión del catálogo: 1** (el POS la informa en cada sync como `catalogo_permisos`).
 
 | Código | Qué permite |
