@@ -1,4 +1,4 @@
-.PHONY: test build e2e-bos
+.PHONY: test build e2e-bos ui-panel
 test:
 	cd pos && go test -race -count=1 ./...
 	cd simuladores/fcc && go test -race -count=1 ./...
@@ -11,3 +11,6 @@ build:
 	cd herramientas/sonda && CGO_ENABLED=0 go build -o ../../bin/sonda .
 e2e-bos: ## prueba de extremo a extremo del modo BOS: binario del POS contra bin/sim-host (puertos 18080 y 19000)
 	herramientas/e2e-bos.sh
+
+ui-panel: ## pruebas de interfaz del panel (Playwright contra bin/pos + bin/sim-fcc; puertos 24710 y 28080)
+	herramientas/ui-panel/run.sh
