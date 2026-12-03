@@ -44,8 +44,11 @@ creciente, cancelación, auditoría (`antes`/`despues`), eventos `precios.orden`
 - Una orden que quedó ENVIANDO cuando el POS cayó se retoma al arrancar.
 - **Los mensajes `ChangeFuelPrice` y `GetFuelPrices` del simulador y del cliente FDC son mi suposición del estándar IFSF, SIN
   VERIFICAR contra el Fusion de Wayne.** El Router devuelve "no implementado". Probar en el laboratorio antes de confiar.
-- Pendiente: la autenticación del host (hoy una sesión con permiso `precios.cambiar`), el intervalo y el cliente de
-  sincronización con el host, y la política con ventas en curso (hoy solo se avisa en el log; pregunta 24).
+- **Cliente de sincronización hecho** (`pos/internal/sincronizacion`, contrato en `contratos/sync-host.md`): el POS llama al host
+  cada 30 s (ajustable por el host), baja órdenes y cancelaciones, y reporta resultados hasta que el host los confirma.
+  Autenticación: clave de estación en `Authorization: Bearer`, HTTPS obligatorio salvo localhost. Probado con un host simulado
+  (`bin/sim-host`).
+- Pendiente: el host real, registro/rotación de claves y mTLS, y la política con ventas en curso (hoy solo se avisa en el log; pregunta 24).
 
 ## Qué falta para construirlo
 - **Formato de cambio de precio en el Fusion (sin verificar).** FDC: `ChangeFuelPrice` / `GetModeTable`; Router: `REQ_PRICES_SET_NEW_PRICE_CHANGE`. El simulador seguiría el estándar IFSF y Wayne ya se desvió en otros mensajes: hay que probarlo en el laboratorio (Ruben) o con la respuesta de Wayne (pregunta 11 y nuevas abajo).

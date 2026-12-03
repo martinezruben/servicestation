@@ -1,0 +1,241 @@
+// Package sincronizacion habla con el host maestro. Siempre llama el POS (funciona detrás del firewall de la
+// estación): en cada ciclo manda resultados y recibe órdenes de precio nuevas y cancelaciones.
+// Contrato: contratos/sync-host.md.
+package sincronizacion
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"time"
+
+	"estacion/pos/internal/almacen"
+	"estacion/pos/internal/servicio"
+)
+
+const claveCursor = "cursor_ordenes"
+
+// Config del cliente. Clave es la clave de la estación (Authorization: Bearer).
+type Config struct {
+	URL       string // base del host, p. ej. https://host.ejemplo.do
+	Clave     string
+	Estacion  string
+	Intervalo time.Duration // por defecto 30 s; el host puede cambiarlo con intervalo_seg
+	HTTP      *http.Client
+}
+
+type Cliente struct {
+	cfg Config
+	svc *servicio.Servicio
+	alm *almacen.Almacen
+	log *slog.Logger
+
+	rechazadas map[string]string
+	intervalo  time.Duration
+	fallos     int
+	ultimoErr  string
+}
+
+// Nuevo valida la configuración. Una URL http solo se acepta hacia localhost (la clave viajaría en claro).
+func Nuevo(cfg Config, svc *servicio.Servicio, alm *almacen.Almacen, log *slog.Logger) (*Cliente, error) {
+	u, err := url.Parse(cfg.URL)
+	if err != nil || u.Host == "" {
+		return nil, fmt.Errorf("URL del host inválida: %q", cfg.URL)
+	}
+	if u.Scheme != "https" {
+		h, _, _ := net.SplitHostPort(u.Host)
+		if h == "" {
+			h = u.Hostname()
+		}
+		ip := net.ParseIP(h)
+		if u.Scheme != "http" || !(h == "localhost" || (ip != nil && ip.IsLoopback())) {
+			return nil, errors.New("el host debe usar https (http solo hacia localhost)")
+		}
+	}
+	if cfg.Clave == "" || cfg.Estacion == "" {
+		return nil, errors.New("faltan la clave y el id de la estación")
+	}
+	if cfg.Intervalo <= 0 {
+		cfg.Intervalo = 30 * time.Second
+	}
+	if cfg.HTTP == nil {
+		cfg.HTTP = &http.Client{Timeout: 15 * time.Second}
+	}
+	return &Cliente{cfg: cfg, svc: svc, alm: alm, log: log, intervalo: cfg.Intervalo, rechazadas: map[string]string{}}, nil
+}
+
+// --- mensajes (ver contratos/sync-host.md) ---
+
+type Resultado struct {
+	OrdenID   string          `json:"orden_id"`
+	Estado    string          `json:"estado"`
+	Motivo    string          `json:"motivo,omitempty"`
+	Antes     map[int]float64 `json:"antes,omitempty"`
+	Despues   map[int]float64 `json:"despues,omitempty"`
+	Recibida  time.Time       `json:"recibida"`
+	Aplicada  *time.Time      `json:"aplicada,omitempty"`
+	AtrasoSeg int             `json:"atraso_seg,omitempty"`
+}
+
+type Solicitud struct {
+	Estacion     string          `json:"estacion"`
+	Cursor       string          `json:"cursor"`
+	Resultados   []Resultado     `json:"resultados"`
+	Precios      map[int]float64 `json:"precios,omitempty"`
+	FCCConectado bool            `json:"fcc_conectado"`
+	HoraPOS      time.Time       `json:"hora_pos"`
+	UltimoError  string          `json:"ultimo_error,omitempty"`
+	// Rechazadas: órdenes que el POS no pudo aceptar (inválidas). Se reenvían en cada ciclo mientras el POS siga
+	// encendido; el host las deduplica por id. Quedan además en el log del POS.
+	Rechazadas []Rechazo `json:"rechazadas,omitempty"`
+}
+
+type Rechazo struct {
+	OrdenID string `json:"orden_id"`
+	Motivo  string `json:"motivo"`
+}
+
+type OrdenHost struct {
+	ID        string               `json:"id"`
+	AplicarEn *time.Time           `json:"aplicar_en,omitempty"`
+	Items     []almacen.ItemPrecio `json:"items"`
+	Por       string               `json:"por,omitempty"`
+}
+
+type Ack struct {
+	OrdenID string `json:"orden_id"`
+	Estado  string `json:"estado"`
+}
+
+type Respuesta struct {
+	Cursor       string      `json:"cursor"`
+	Ordenes      []OrdenHost `json:"ordenes"`
+	Cancelar     []string    `json:"cancelar"`
+	Ack          []Ack       `json:"ack"`
+	IntervaloSeg int         `json:"intervalo_seg,omitempty"`
+	HoraHost     time.Time   `json:"hora_host"`
+}
+
+// Ciclo hace una sincronización. Devuelve error si el host no respondió bien; no pierde nada: los resultados
+// se reenvían hasta que el host los confirme y las órdenes se reciben de forma idempotente.
+func (c *Cliente) Ciclo(ctx context.Context) error {
+	cursor, err := c.alm.SyncGet(claveCursor)
+	if err != nil {
+		return err
+	}
+	pend, err := c.alm.ReportesPendientes(50)
+	if err != nil {
+		return err
+	}
+	sol := Solicitud{Estacion: c.cfg.Estacion, Cursor: cursor, Resultados: []Resultado{}, HoraPOS: time.Now().UTC(),
+		FCCConectado: c.svc.Conectado(), UltimoError: c.ultimoErr}
+	for id, m := range c.rechazadas {
+		sol.Rechazadas = append(sol.Rechazadas, Rechazo{OrdenID: id, Motivo: m})
+	}
+	for _, o := range pend {
+		sol.Resultados = append(sol.Resultados, Resultado{OrdenID: o.ID, Estado: o.Estado, Motivo: o.Motivo,
+			Antes: o.Antes, Despues: o.Despues, Recibida: o.Recibida, Aplicada: o.Aplicada, AtrasoSeg: o.AtrasoSeg})
+	}
+	if ps, err := c.alm.Precios(); err == nil {
+		sol.Precios = map[int]float64{}
+		for _, p := range ps {
+			sol.Precios[p.Producto] = p.Precio
+		}
+	}
+	cuerpo, _ := json.Marshal(sol)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.URL+"/v1/sync", bytes.NewReader(cuerpo))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+c.cfg.Clave)
+	resp, err := c.cfg.HTTP.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	datos, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("host respondió %d", resp.StatusCode)
+	}
+	var r Respuesta
+	if err := json.Unmarshal(datos, &r); err != nil {
+		return fmt.Errorf("respuesta del host: %w", err)
+	}
+	// Las órdenes se guardan antes de avanzar el cursor; repetir una es inofensivo (idempotente por id).
+	for _, o := range r.Ordenes {
+		if _, _, err := c.svc.RecibirOrden(servicio.PedidoOrden{ID: o.ID, Items: o.Items, AplicarEn: o.AplicarEn, Origen: "host", Por: "host"}); err != nil {
+			if errors.Is(err, servicio.ErrOrden) {
+				// Orden inválida: no se puede aplicar nunca. Se registra y se sigue; el host la verá sin ack.
+				c.log.Error("orden del host rechazada", "orden", o.ID, "err", err)
+				if len(c.rechazadas) < 100 {
+					c.rechazadas[o.ID] = err.Error()
+				}
+				continue
+			}
+			return err
+		}
+	}
+	for _, id := range r.Cancelar {
+		if _, err := c.svc.CancelarOrden(id); err != nil && !errors.Is(err, servicio.ErrOrdenEstado) {
+			c.log.Warn("cancelación del host", "orden", id, "err", err)
+		}
+	}
+	for _, a := range r.Ack {
+		if err := c.alm.MarcarReportado(a.OrdenID, a.Estado); err != nil {
+			return err
+		}
+	}
+	if r.Cursor != "" && r.Cursor != cursor {
+		if len(r.Cursor) <= 64 {
+			if err := c.alm.SyncSet(claveCursor, r.Cursor); err != nil {
+				return err
+			}
+		}
+	}
+	if r.IntervaloSeg >= 5 && r.IntervaloSeg <= 3600 {
+		c.intervalo = time.Duration(r.IntervaloSeg) * time.Second
+	}
+	if !r.HoraHost.IsZero() {
+		if d := time.Since(r.HoraHost); d > time.Minute || d < -time.Minute {
+			c.log.Warn("el reloj del POS difiere del host", "diferencia", d.Round(time.Second))
+		}
+	}
+	return nil
+}
+
+// Ejecutar sincroniza en bucle hasta que se cancele el contexto. Tras un fallo espera más (hasta 5 min).
+func (c *Cliente) Ejecutar(ctx context.Context) {
+	for {
+		err := c.Ciclo(ctx)
+		espera := c.intervalo // después del ciclo: el host puede haberlo cambiado
+		if err != nil {
+			c.fallos++
+			c.ultimoErr = err.Error()
+			espera = min(c.intervalo<<min(c.fallos, 4), 5*time.Minute)
+			if c.fallos == 1 || c.fallos%10 == 0 {
+				c.log.Warn("sincronización con el host falló", "err", err, "fallos", c.fallos)
+			}
+		} else {
+			if c.fallos > 0 {
+				c.log.Info("sincronización con el host restablecida")
+			}
+			c.fallos, c.ultimoErr = 0, ""
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(espera):
+		}
+	}
+}
