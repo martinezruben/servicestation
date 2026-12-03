@@ -34,3 +34,6 @@ Estación: ______  Fusion modelo: ______  Versión de software: ______
 20. ¿El nombre de la solicitud de detalle de venta es `GetFuelSaleTrxDetails` o `GetFuelSalesTrxDetails`? ¿Qué devuelve cuando la venta fue bloqueada por otro cliente?
 21. Al caerse el POS que bloqueó una venta, ¿cuánto tarda el Fusion en liberarla y a qué estado pasa (Payable o Cleared)?
 22. El mensaje de vida del POS es `POS_Ready` y el del Fusion `FDC_Ready` (con guion bajo), distinto del estándar. ¿Hay documentación de las otras diferencias?
+23. ¿Un cambio de precio programado (FDC o Router) se conserva si el Fusion se reinicia antes de la hora? ¿Cuántos cambios pendientes admite?
+24. ¿Qué pasa con una venta en curso en un surtidor cuando entra el nuevo precio? ¿Hay un modo de aplicarlo solo con la cara en reposo?
+25. ¿Cómo se lee el precio vigente por producto o manguera para confirmar que se aplicó (FDC y Router)?
