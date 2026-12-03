@@ -17,7 +17,7 @@ Dueño: Ruben (Santo Domingo). Idioma de trabajo: **español**. Respuestas corta
 
 ## Comandos
 - Pruebas: `make test` (usa `-race`). Compilar: `make build` (deja binarios en `bin/`).
-- POS + host simulado: `bin/sim-host -clave k1`; `bin/pos ... -host-url http://127.0.0.1:9000 -host-clave-archivo clave -estacion EST01`.
+- POS + host simulado: `bin/sim-host -clave k1`; `bin/pos ... -host-url http://127.0.0.1:9000 -host-clave-archivo clave -host-secreto-pin-archivo secreto -estacion EST01` (el secreto de PIN de la cadena, ≥16 bytes, es obligatorio con `-host-url`).
 - POS contra simulador: `bin/sim-fcc -escuchar 127.0.0.1:4710` y `bin/pos -fcc 127.0.0.1:4710 -db prueba.db`.
 - Instalar: `bin/pos admin primer-gerente -nombre X` y `bin/pos admin nueva-terminal -nombre N -tipo pista|caja|panel`.
 
@@ -38,7 +38,7 @@ Dueño: Ruben (Santo Domingo). Idioma de trabajo: **español**. Respuestas corta
 ## Decisiones de diseño
 - Estados de venta: CREADA, AUTORIZANDO, AUTORIZADA, ABIERTA, DESPACHANDO, COLGADA, COBRANDO, CERRADA, CANCELADA, FALLIDA. Reserva atómica de cara con índice único parcial; idempotencia por `request_id`; `ReleaseToken` = id de venta del POS.
 - Lectura inicial guardada por venta; anomalías con tolerancia 0.01. Sin Fusion conectado no se crean ventas. Reconciliación al conectar y cada minuto (ver README).
-- Acceso (modo autónomo; con BOS los usuarios, roles y PIN los define el BOS): PIN 4–6 dígitos único entre activos (HMAC), clave de terminal en `X-Terminal-Key`, una sesión por terminal, bloqueo por terminal tras 5 fallos, PIN temporal obligatorio de cambiar. Perfiles: Gerente, Asistente, Operario. Operador y terminal salen de la sesión. **RBAC**: el permiso es del PERFIL (tabla `perfiles`), el usuario solo tiene un perfil; con `-host-url` el POS está en modo BOS (usuarios/perfiles/PIN bajan de `/v1/sync`, la administración local da 403 `GESTIONADO_POR_BOS`, etapas 1–3 hechas; faltan PIN común y terminales desde el BOS).
+- Acceso (modo autónomo; con BOS los usuarios, roles y PIN los define el BOS): PIN 4–6 dígitos único entre activos (HMAC), clave de terminal en `X-Terminal-Key`, una sesión por terminal, bloqueo por terminal tras 5 fallos, PIN temporal obligatorio de cambiar. Perfiles: Gerente, Asistente, Operario. Operador y terminal salen de la sesión. **RBAC**: el permiso es del PERFIL (tabla `perfiles`), el usuario solo tiene un perfil; con `-host-url` el POS está en modo BOS (usuarios/perfiles/PIN bajan de `/v1/sync`, la administración local da 403 `GESTIONADO_POR_BOS`, etapas 1–4 hechas: PIN con secreto de la cadena y cambios de PIN hacia el BOS con versión, el BOS gana conflictos; faltan terminales desde el BOS).
 
 ## Pendiente
 1. (Resuelto: carreras en el simulador corregidas.) Ruben corre en el laboratorio `bin/sonda -host 192.168.1.20 -modo fdc` (solo lectura: GetFuelPrices, GetFuelSaleTrxDetails) y, opcional, `-escribir-precio 3=1.5 -restaurar 3=999.9` (sonda v9: espera respuestas por RequestID, prueba la forma IFSF de ChangeFuelPrice y siempre restaura; exige `-restaurar`; para dejar el precio en 999.9: `-escribir-precio 3=999.9 -restaurar 3=999.9`) y manda `sonda.log`.
