@@ -81,21 +81,24 @@ Un cambio "inmediato" llega, como máximo, un intervalo después de que el host 
 ## Usuarios, roles, terminales y claves (DISEÑO confirmado, implementación por etapas)
 El BOS administra usuarios, roles y PIN; el POS los aplica (`docs/USUARIOS_BOS.md`, `contratos/permisos.md`). Campos nuevos en `/v1/sync`:
 
-**Solicitud**: `"catalogo_permisos": 1`, `"cursor_usuarios": "42"`, y los cambios de PIN hechos en el POS, hasta el `ack_pin`:
+**Solicitud**: `"catalogo_permisos": 1`, `"cursor_perfiles": "7"`, `"cursor_usuarios": "42"`, y los cambios de PIN hechos en el POS, hasta el `ack_pin`:
 ```json
 "cambios_pin": [{"usuario_id": "u-17", "pin_idx": "<hex>", "base_version": 3}]
 ```
-**Respuesta**: usuarios nuevos o cambiados desde el cursor, y la confirmación de los PIN:
+**Respuesta**: perfiles y usuarios nuevos o cambiados desde sus cursores, y la confirmación de los PIN:
 ```json
+"perfiles": [
+  {"nombre": "Operario", "permisos": ["venta.crear", "venta.cobrar", "venta.ver_propias"], "version": 3}
+],
+"cursor_perfiles": "8",
 "usuarios": [
-  {"id": "u-17", "nombre": "Pedro Pérez", "rol": "Operario", "activo": true,
-   "permisos": ["venta.crear", "venta.cobrar", "venta.ver_propias"],
+  {"id": "u-17", "nombre": "Pedro Pérez", "perfil": "Operario", "activo": true,
    "pin": {"idx": "<hex>", "version": 4, "temporal": true}}
 ],
 "cursor_usuarios": "43",
 "ack_pin": [{"usuario_id": "u-17", "version": 4, "aceptado": true}]
 ```
-- Solo se envían los usuarios que pueden entrar a esa estación; `permisos` ya viene resuelto (roles únicos en toda la cadena).
+- Solo se envían los usuarios que pueden entrar a esa estación; los **permisos son del perfil** (nombres únicos en toda la cadena); el usuario solo trae el nombre de su perfil. El POS guarda un perfil solo si su `version` es mayor que la que tiene (idempotente).
 - `pin.idx` = `HMAC-SHA256(secreto_de_la_cadena, PIN)` en hexadecimal; el PIN nunca viaja. `version` sube con cada reset o cambio.
 - `activo: false` cierra las sesiones del usuario en el POS.
 - `ack_pin.aceptado: false` (la versión base ya no es vigente, o el PIN lo usa otro usuario): el POS descarta su cambio o pide uno nuevo.

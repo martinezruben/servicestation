@@ -12,7 +12,7 @@
 | Dato | Dueño | En el POS |
 |---|---|---|
 | Usuarios (alta, baja, nombre, activo) | BOS | copia de solo lectura, solo los de esa estación |
-| Roles y sus permisos (RBAC) | BOS | llega ya resuelto como lista de permisos por usuario |
+| Roles y sus permisos (RBAC) | BOS | llega como **perfiles** (rol → lista de permisos); el usuario solo tiene un perfil |
 | Qué usuario puede entrar a qué estación | BOS | el BOS solo envía a cada estación sus usuarios |
 | PIN: reset | BOS | llega como verificador (`pin_idx`), nunca el PIN |
 | PIN: cambio | POS (el usuario) | sube al BOS como verificador nuevo |
@@ -22,7 +22,7 @@
 
 ## Permisos y roles
 - Los permisos son códigos fijos (`venta.crear`, `turnos.asignar`, `huerfanas.resolver`, …). Los define el producto, no el BOS: cada código gobierna una función que existe en el POS. El BOS **combina** códigos en roles y asigna roles a usuarios (por estación si hace falta).
-- Los **roles son únicos en toda la cadena** (un usuario tiene el mismo rol en todas las estaciones donde entra). El BOS calcula los **permisos efectivos** de cada usuario y envía la lista resuelta. El POS no necesita saber de roles: solo `permisos[]` y el nombre del rol para mostrar.
+- Los **roles son únicos en toda la cadena** (un usuario tiene el mismo rol en todas las estaciones donde entra). **El permiso lo tiene el perfil, no el usuario**: el BOS envía los perfiles (`nombre`, `permisos[]`, `version`) y cada usuario trae el nombre de su perfil. Cambiar un perfil en el BOS cambia a todos sus usuarios en la siguiente petición. Perfil desconocido o dañado en el POS = sin permisos.
 - Un código que el POS no conoce se ignora (permite versiones distintas entre BOS y POS). El POS informa al BOS la versión de su catálogo en cada sync.
 - La jerarquía "nadie administra a un perfil igual o superior" pasa al BOS: es quien administra usuarios.
 
@@ -52,11 +52,11 @@ Propuesta:
 - Los usuarios y terminales locales previos se **desactivan** al primer sync exitoso: no debe quedar una puerta trasera fuera del BOS.
 
 ## Migración desde el POS actual
-Se agrega `origen` (`local` | `bos`) y `version` a `usuarios`, los permisos pasan de la tabla fija `Perfil → []Permiso` a una lista por usuario (el modo autónomo conserva los tres perfiles como roles de fábrica) y el índice del PIN usa el secreto de la cadena cuando el POS está en modo BOS (los PIN locales existentes dejan de valer: el BOS los resetea).
+Se agrega `origen` (`local` | `bos`) y `version` a `usuarios`, los permisos pasan de la tabla fija `Perfil → []Permiso` a la tabla `perfiles` (nombre, permisos, version, origen); el modo autónomo la siembra con los tres perfiles de fábrica y nunca pisa un perfil ya guardado y el índice del PIN usa el secreto de la cadena cuando el POS está en modo BOS (los PIN locales existentes dejan de valer: el BOS los resetea).
 
 ## Plan por PR
 1. Este documento + contrato (`sync-host.md`, `permisos.md`) — hecho.
-2. POS: permisos por usuario (roles de fábrica en modo autónomo) sin cambiar el comportamiento.
+2. POS: tabla `perfiles` (permisos por perfil; fábrica en modo autónomo) sin cambiar el comportamiento.
 3. POS: usuarios sincronizados desde el BOS, modo BOS, bajas cierran sesiones.
 4. POS: PIN común, cambio sube con versión, conflictos.
 5. POS: terminales sincronizadas desde el BOS.
