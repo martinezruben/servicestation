@@ -31,6 +31,8 @@ const (
 // Directorio: lo que el cliente necesita del módulo de acceso para aplicar usuarios y perfiles del BOS.
 type Directorio interface {
 	AplicarDirectorio([]acceso.PerfilBOS, []acceso.UsuarioBOS) (acceso.ResultadoDirectorio, error)
+	CambiosPIN() ([]acceso.CambioPIN, error)
+	AplicarAckPIN([]acceso.AckPIN) error
 }
 
 // Config del cliente. Clave es la clave de la estación (Authorization: Bearer).
@@ -118,6 +120,7 @@ type Solicitud struct {
 	CursorPerfiles     string              `json:"cursor_perfiles,omitempty"`
 	CursorUsuarios     string              `json:"cursor_usuarios,omitempty"`
 	DirectorioRechazos []acceso.RechazoBOS `json:"directorio_rechazos,omitempty"`
+	CambiosPIN         []acceso.CambioPIN  `json:"cambios_pin,omitempty"`
 }
 
 type TurnoAbierto struct {
@@ -154,6 +157,7 @@ type Respuesta struct {
 	Usuarios       []acceso.UsuarioBOS `json:"usuarios"`
 	CursorPerfiles string              `json:"cursor_perfiles"`
 	CursorUsuarios string              `json:"cursor_usuarios"`
+	AckPIN         []acceso.AckPIN     `json:"ack_pin"`
 	IntervaloSeg   int                 `json:"intervalo_seg,omitempty"`
 	HoraHost       time.Time           `json:"hora_host"`
 }
@@ -205,6 +209,9 @@ func (c *Cliente) Ciclo(ctx context.Context) error {
 			return err
 		}
 		sol.CatalogoPermisos, sol.CursorPerfiles, sol.CursorUsuarios = catalogoPermisos, curP, curU
+		if sol.CambiosPIN, err = c.cfg.Directorio.CambiosPIN(); err != nil {
+			return err
+		}
 		for id, m := range c.rechazosDir {
 			sol.DirectorioRechazos = append(sol.DirectorioRechazos, acceso.RechazoBOS{ID: id, Motivo: m})
 		}
@@ -258,6 +265,11 @@ func (c *Cliente) Ciclo(ctx context.Context) error {
 	}
 	for _, id := range r.AckTurnos {
 		if err := c.alm.MarcarTurnoSincronizado(id); err != nil {
+			return err
+		}
+	}
+	if c.cfg.Directorio != nil && len(r.AckPIN) > 0 {
+		if err := c.cfg.Directorio.AplicarAckPIN(r.AckPIN); err != nil {
 			return err
 		}
 	}

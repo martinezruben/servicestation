@@ -83,6 +83,7 @@ func main() {
 	http_ := flag.String("http", "127.0.0.1:8080", "dirección de la API")
 	hostURL := flag.String("host-url", "", "URL del host maestro (https; vacío = sin sincronización)")
 	hostClave := flag.String("host-clave-archivo", "", "archivo con la clave de la estación para el host")
+	hostSecretoPIN := flag.String("host-secreto-pin-archivo", "", "archivo con el secreto común de la cadena para verificar los PIN (obligatorio con -host-url; mínimo 16 bytes)")
 	estacion := flag.String("estacion", "", "id de la estación ante el host")
 	flag.Parse()
 	log := slog.New(slog.NewTextHandler(os.Stdout, nil))
@@ -99,6 +100,15 @@ func main() {
 		clave, err := os.ReadFile(*hostClave)
 		if err != nil {
 			log.Error("clave del host", "err", err)
+			os.Exit(1)
+		}
+		secreto, err := os.ReadFile(*hostSecretoPIN)
+		if err != nil {
+			log.Error("secreto de PIN de la cadena (-host-secreto-pin-archivo)", "err", err)
+			os.Exit(1)
+		}
+		if err := acc.UsarSecretoCadena([]byte(strings.TrimSpace(string(secreto)))); err != nil {
+			log.Error("secreto de PIN de la cadena", "err", err)
 			os.Exit(1)
 		}
 		acc.ActivarModoBOS() // con host, usuarios/perfiles/PIN los manda el BOS

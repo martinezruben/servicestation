@@ -117,3 +117,43 @@ func TestSyncEntregaPerfilesYUsuariosPorCursorSoloEnModoBOS(t *testing.T) {
 		t.Fatalf("con cursor no repite: %v", m)
 	}
 }
+
+func TestSimuladorAceptaCambioDePINSoloDesdeLaVersionVigente(t *testing.T) {
+	srv := httptest.NewServer(nuevo("k", "EST01", 30))
+	defer srv.Close()
+	llamar := func(path, body string) map[string]any {
+		req, _ := http.NewRequest("POST", srv.URL+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer k")
+		r, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Body.Close()
+		var m map[string]any
+		json.NewDecoder(r.Body).Decode(&m)
+		return m
+	}
+	llamar("/admin/usuarios", `{"id":"u-1","nombre":"Pedro","perfil":"X","activo":true,"version":1,"pin":{"idx":"aa","version":1,"temporal":true}}`)
+	ack := func(m map[string]any) map[string]any { return m["ack_pin"].([]any)[0].(map[string]any) }
+	// parte de la versión vigente (1): aceptado, sube a 2 y el usuario se republica con el PIN nuevo
+	m := llamar("/v1/sync", `{"estacion":"EST01","catalogo_permisos":1,"cambios_pin":[{"usuario_id":"u-1","pin_idx":"bb","base_version":1}]}`)
+	a := ack(m)
+	if a["aceptado"] != true || a["version"] != float64(2) || a["pin_idx"] != "bb" {
+		t.Fatalf("ack: %v", a)
+	}
+	u := m["usuarios"].([]any)
+	nuevo := u[len(u)-1].(map[string]any)
+	if p := nuevo["pin"].(map[string]any); p["idx"] != "bb" || p["version"] != float64(2) || p["temporal"] != false {
+		t.Fatalf("republicado: %v", nuevo)
+	}
+	// parte de una versión vieja (1 otra vez): conflicto, gana el BOS
+	m = llamar("/v1/sync", `{"estacion":"EST01","catalogo_permisos":1,"cambios_pin":[{"usuario_id":"u-1","pin_idx":"cc","base_version":1}]}`)
+	if a := ack(m); a["aceptado"] != false || a["version"] != float64(2) {
+		t.Fatalf("conflicto: %v", a)
+	}
+	// usuario desconocido
+	m = llamar("/v1/sync", `{"estacion":"EST01","catalogo_permisos":1,"cambios_pin":[{"usuario_id":"nadie","pin_idx":"cc","base_version":1}]}`)
+	if a := ack(m); a["aceptado"] != false {
+		t.Fatalf("desconocido: %v", a)
+	}
+}

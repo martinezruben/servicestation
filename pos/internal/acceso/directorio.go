@@ -121,7 +121,7 @@ func (s *Servicio) aplicarUsuario(u UsuarioBOS) (aplicado bool, motivo string, e
 		if existe && u.Version <= ver {
 			return nil // ya lo tengo (o uno más nuevo)
 		}
-		if !existe && (u.Pin == nil || u.Pin.Idx == "") {
+		if !existe && (u.Pin == nil || u.Pin.Idx == "" || u.Pin.Version < 1) {
 			motivo = "usuario nuevo sin PIN"
 			return nil
 		}
@@ -130,7 +130,9 @@ func (s *Servicio) aplicarUsuario(u UsuarioBOS) (aplicado bool, motivo string, e
 			act = 1
 		}
 		cerrar := existe && !u.Activo
-		if u.Pin != nil && u.Pin.Idx != "" {
+		// El PIN solo se toma si el BOS manda una versión mayor que la que el POS tiene (el BOS gana cualquier
+		// conflicto con un cambio hecho en el POS, que queda descartado: pin_subir=0).
+		if u.Pin != nil && u.Pin.Idx != "" && (!existe || u.Pin.Version > pver) {
 			if existe && u.Pin.Idx != idx {
 				cerrar = true
 			}
@@ -139,7 +141,7 @@ func (s *Servicio) aplicarUsuario(u UsuarioBOS) (aplicado bool, motivo string, e
 				tmp = 1
 			}
 			if existe {
-				_, e = tx.Exec(`UPDATE usuarios SET nombre=?,perfil=?,activo=?,pin_idx=?,pin_temporal=?,pin_version=?,version=?,origen='bos',actualizado=? WHERE id=?`,
+				_, e = tx.Exec(`UPDATE usuarios SET nombre=?,perfil=?,activo=?,pin_idx=?,pin_temporal=?,pin_version=?,pin_subir=0,pin_base=0,version=?,origen='bos',actualizado=? WHERE id=?`,
 					nombre, perfil, act, u.Pin.Idx, tmp, u.Pin.Version, u.Version, n, u.ID)
 			} else {
 				_, e = tx.Exec(`INSERT INTO usuarios(id,nombre,perfil,pin_idx,pin_temporal,pin_version,activo,version,origen,creado,actualizado) VALUES(?,?,?,?,?,?,?,?,'bos',?,?)`,
@@ -190,7 +192,8 @@ func migrarUsuarios(db *sql.DB) error {
 		tiene[nombre] = true
 	}
 	rows.Close()
-	for _, c := range []struct{ n, def string }{{"origen", "TEXT NOT NULL DEFAULT 'local'"}, {"version", "INTEGER NOT NULL DEFAULT 0"}, {"pin_version", "INTEGER NOT NULL DEFAULT 0"}} {
+	for _, c := range []struct{ n, def string }{{"origen", "TEXT NOT NULL DEFAULT 'local'"}, {"version", "INTEGER NOT NULL DEFAULT 0"}, {"pin_version", "INTEGER NOT NULL DEFAULT 0"},
+		{"pin_subir", "INTEGER NOT NULL DEFAULT 0"}, {"pin_base", "INTEGER NOT NULL DEFAULT 0"}} {
 		if !tiene[c.n] {
 			if _, err := db.Exec(`ALTER TABLE usuarios ADD COLUMN ` + c.n + ` ` + c.def); err != nil {
 				return err
@@ -205,3 +208,66 @@ func (s *Servicio) IndicePIN(pin string) string { return s.pinIdx(pin) }
 
 // ActivarModoBOS: usuarios, perfiles y PIN los administra el BOS; la administración local responde ErrGestionadoBOS.
 func (s *Servicio) ActivarModoBOS() { s.ModoBOS = true }
+
+// CambioPIN: PIN cambiado en el POS que el BOS aún no confirmó. BaseVersion es la versión del PIN sobre la que se
+// hizo el cambio: si el BOS ya tiene una más nueva, el BOS gana.
+type CambioPIN struct {
+	UsuarioID   string `json:"usuario_id"`
+	PinIdx      string `json:"pin_idx"`
+	BaseVersion int    `json:"base_version"`
+}
+
+// AckPIN: respuesta del BOS a un CambioPIN. Aceptado: Version es la nueva versión del PIN. Rechazado (conflicto):
+// el PIN del BOS llega por el directorio y reemplaza al local.
+type AckPIN struct {
+	UsuarioID string `json:"usuario_id"`
+	Version   int    `json:"version"`
+	Aceptado  bool   `json:"aceptado"`
+	PinIdx    string `json:"pin_idx"`
+}
+
+// CambiosPIN devuelve los cambios de PIN hechos en el POS sin confirmar (se reenvían hasta el ack).
+func (s *Servicio) CambiosPIN() ([]CambioPIN, error) {
+	rows, err := s.db.Query(`SELECT id,pin_idx,pin_base FROM usuarios WHERE pin_subir=1 AND origen='bos' ORDER BY id LIMIT 50`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []CambioPIN{}
+	for rows.Next() {
+		var c CambioPIN
+		if err := rows.Scan(&c.UsuarioID, &c.PinIdx, &c.BaseVersion); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// AplicarAckPIN cierra los cambios confirmados. Solo cuenta si el PIN guardado sigue siendo el que se envió
+// (si el usuario lo cambió otra vez mientras tanto, ese cambio sigue pendiente).
+func (s *Servicio) AplicarAckPIN(acks []AckPIN) error {
+	for _, a := range acks {
+		var err error
+		if a.Aceptado {
+			_, err = s.db.Exec(`UPDATE usuarios SET pin_subir=0,pin_base=0,pin_version=? WHERE id=? AND pin_subir=1 AND pin_idx=? AND ?>pin_version`, a.Version, a.UsuarioID, a.PinIdx, a.Version)
+		} else {
+			// conflicto: se descarta la marca de envío; el directorio trae el PIN ganador del BOS
+			_, err = s.db.Exec(`UPDATE usuarios SET pin_subir=0 WHERE id=? AND pin_subir=1 AND pin_idx=?`, a.UsuarioID, a.PinIdx)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// UsarSecretoCadena fija el secreto común de la cadena para verificar los PIN (el BOS calcula pin.idx con el mismo).
+// Solo vive en memoria: lo entrega un archivo al arrancar, nunca se guarda en la base.
+func (s *Servicio) UsarSecretoCadena(secreto []byte) error {
+	if len(secreto) < 16 {
+		return errors.New("el secreto de la cadena debe tener al menos 16 bytes")
+	}
+	s.secreto = append([]byte(nil), secreto...)
+	return nil
+}

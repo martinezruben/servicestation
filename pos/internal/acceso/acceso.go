@@ -422,6 +422,12 @@ func (s *Servicio) CambiarPIN(ses *Sesion, actual, nuevo string) error {
 		if _, err := tx.Exec(`UPDATE usuarios SET pin_idx=?, pin_temporal=0, actualizado=? WHERE id=?`, s.pinIdx(nuevo), s.ts(), ses.Usuario.ID); err != nil {
 			return traducir(err)
 		}
+		if s.ModoBOS {
+			// el cambio sube al BOS con la versión base; si ya había uno sin confirmar se conserva la base original
+			if _, err := tx.Exec(`UPDATE usuarios SET pin_base=CASE WHEN pin_subir=1 THEN pin_base ELSE pin_version END, pin_subir=1 WHERE id=? AND origen='bos'`, ses.Usuario.ID); err != nil {
+				return err
+			}
+		}
 		if err := s.cerrarSesionesDe(tx, "usuario_id", ses.Usuario.ID, ses.hash); err != nil {
 			return err
 		}

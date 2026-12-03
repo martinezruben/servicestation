@@ -68,7 +68,7 @@ func TestDirectorioBajaDelHostYAvanzaCursores(t *testing.T) {
 	}
 }
 
-type dirRoto struct{}
+type dirRoto struct{ Directorio }
 
 func (dirRoto) AplicarDirectorio([]acceso.PerfilBOS, []acceso.UsuarioBOS) (acceso.ResultadoDirectorio, error) {
 	return acceso.ResultadoDirectorio{}, errors.New("disco lleno")
@@ -76,7 +76,7 @@ func (dirRoto) AplicarDirectorio([]acceso.PerfilBOS, []acceso.UsuarioBOS) (acces
 
 func TestDirectorioFallidoNoAvanzaCursoresYSeReportaElRechazo(t *testing.T) {
 	c, h, _, alm := montarDirectorio(t)
-	c.cfg.Directorio = dirRoto{}
+	c.cfg.Directorio = dirRoto{c.cfg.Directorio}
 	h.respuesta = Respuesta{Perfiles: []acceso.PerfilBOS{{Nombre: "X", Version: 1}}, CursorPerfiles: "5", CursorUsuarios: "5"}
 	if err := c.Ciclo(context.Background()); err == nil {
 		t.Fatal("debe fallar el ciclo")
@@ -92,5 +92,44 @@ func TestDirectorioFallidoNoAvanzaCursoresYSeReportaElRechazo(t *testing.T) {
 	c2.Ciclo(context.Background())
 	if r := h2.recibidas[1].DirectorioRechazos; len(r) != 1 || r[0].ID != "u-9" {
 		t.Fatalf("rechazos: %+v", r)
+	}
+}
+
+// Un cambio de PIN hecho en el POS sale en cambios_pin hasta que el host lo confirma con ack_pin.
+func TestCambioDePINSeReenvíaHastaElAckPIN(t *testing.T) {
+	c, h, acc, alm := montarDirectorio(t)
+	acc.UsarSecretoCadena([]byte("secreto-de-la-cadena-0123456789"))
+	acc.ActivarModoBOS()
+	pin := func(p string) *acceso.PinBOS { return &acceso.PinBOS{Idx: acc.IndicePIN(p), Version: 1} }
+	h.respuesta = Respuesta{CursorPerfiles: "1", CursorUsuarios: "1",
+		Usuarios: []acceso.UsuarioBOS{{ID: "u-1", Nombre: "Pedro", Perfil: "X", Activo: true, Version: 1, Pin: pin("1357")}}}
+	c.Ciclo(context.Background())
+	_, t1, _ := acc.NuevaTerminal("Pista 1", "pista")
+	_, ses, err := acc.Login(t1, "1357")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := acc.CambiarPIN(ses, "1357", "2468"); err != nil {
+		t.Fatal(err)
+	}
+	h.respuesta = Respuesta{CursorPerfiles: "1", CursorUsuarios: "1"}
+	for i := 0; i < 2; i++ { // sin ack se repite
+		c.Ciclo(context.Background())
+		cs := h.recibidas[len(h.recibidas)-1].CambiosPIN
+		if len(cs) != 1 || cs[0].UsuarioID != "u-1" || cs[0].BaseVersion != 1 || cs[0].PinIdx != acc.IndicePIN("2468") {
+			t.Fatalf("ciclo %d: %+v", i, cs)
+		}
+	}
+	h.respuesta = Respuesta{CursorPerfiles: "1", CursorUsuarios: "1",
+		AckPIN: []acceso.AckPIN{{UsuarioID: "u-1", Version: 2, Aceptado: true, PinIdx: acc.IndicePIN("2468")}}}
+	c.Ciclo(context.Background())
+	c.Ciclo(context.Background())
+	if cs := h.recibidas[len(h.recibidas)-1].CambiosPIN; len(cs) != 0 {
+		t.Fatalf("tras el ack no sube nada: %+v", cs)
+	}
+	var v int
+	alm.DB().QueryRow(`SELECT pin_version FROM usuarios WHERE id='u-1'`).Scan(&v)
+	if v != 2 {
+		t.Fatalf("pin_version %d", v)
 	}
 }

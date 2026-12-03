@@ -88,6 +88,11 @@ func (h *host) sync(w http.ResponseWriter, r *http.Request) {
 		CursorPerfiles   string            `json:"cursor_perfiles"`
 		CursorUsuarios   string            `json:"cursor_usuarios"`
 		Rechazos         json.RawMessage   `json:"directorio_rechazos"`
+		CambiosPIN       []struct {
+			UsuarioID   string `json:"usuario_id"`
+			PinIdx      string `json:"pin_idx"`
+			BaseVersion int    `json:"base_version"`
+		} `json:"cambios_pin"`
 	}
 	var crudo map[string]any
 	body := http.MaxBytesReader(w, r.Body, 1<<20)
@@ -132,6 +137,12 @@ func (h *host) sync(w http.ResponseWriter, r *http.Request) {
 	h.abiertos = s.TurnosAbiertos
 	resp := map[string]any{}
 	if s.CatalogoPermisos > 0 { // el POS está en modo BOS: pide el directorio
+		// cambios de PIN hechos en el POS: se aceptan solo si parten de la versión vigente (si no, el BOS gana)
+		acks := []map[string]any{}
+		for _, cp := range s.CambiosPIN {
+			acks = append(acks, h.cambioPIN(cp.UsuarioID, cp.PinIdx, cp.BaseVersion))
+		}
+		resp["ack_pin"] = acks
 		resp["perfiles"], resp["cursor_perfiles"] = desde(h.perfiles, s.CursorPerfiles)
 		resp["usuarios"], resp["cursor_usuarios"] = desde(h.usuarios, s.CursorUsuarios)
 		if len(s.Rechazos) > 2 {
@@ -219,4 +230,32 @@ func main() {
 	}
 	log.Printf("host simulado en %s (estación %s)", *dir, *estacion)
 	log.Fatal((&http.Server{Addr: *dir, Handler: nuevo(*clave, *estacion, *intervalo), ReadHeaderTimeout: 5 * time.Second}).ListenAndServe())
+}
+
+// cambioPIN aplica un cambio de PIN subido por el POS. Devuelve el ack.
+func (h *host) cambioPIN(id, idx string, base int) map[string]any {
+	ack := map[string]any{"usuario_id": id, "pin_idx": idx, "aceptado": false, "version": 0}
+	var vigente map[string]any
+	for i := len(h.usuarios) - 1; i >= 0 && vigente == nil; i-- {
+		var m map[string]any
+		if json.Unmarshal(h.usuarios[i].Raw, &m) == nil && m["id"] == id {
+			vigente = m
+		}
+	}
+	if vigente == nil {
+		return ack
+	}
+	pin, _ := vigente["pin"].(map[string]any)
+	pv, _ := pin["version"].(float64)
+	if pin == nil || int(pv) != base {
+		ack["version"] = int(pv) // conflicto: el POS recibirá el PIN vigente del BOS por el directorio
+		return ack
+	}
+	uv, _ := vigente["version"].(float64)
+	vigente["pin"] = map[string]any{"idx": idx, "version": int(pv) + 1, "temporal": false}
+	vigente["version"] = int(uv) + 1
+	raw, _ := json.Marshal(vigente)
+	h.usuarios = append(h.usuarios, item{len(h.usuarios) + 1, raw})
+	ack["aceptado"], ack["version"] = true, int(pv)+1
+	return ack
 }
