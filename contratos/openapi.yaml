@@ -194,6 +194,20 @@ paths:
         '404': {description: "No existe o es de otro operario"}
         '409': {description: "La venta no está en un estado cobrable"}
         '503': {description: "Fusion sin conexión"}
+  /v1/turnos/{id}/caras:
+    put:
+      summary: "Cambiar los surtidores de un turno abierto ajeno (permiso turnos.asignar)"
+      description: "Igual que el cambio propio, hecho por un supervisor. 409 si el turno ya está cerrado."
+      security: [{sesion: []}]
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, required: [caras], properties: {caras: {type: array, minItems: 1, items: {type: integer, minimum: 1, maximum: 99}}}}}}
+      responses:
+        '200': {description: "Turno", content: {application/json: {schema: {$ref: '#/components/schemas/Turno'}}}}
+        '403': {description: "Sin permiso"}
+        '404': {description: "Turno inexistente o usuario que el supervisor no puede ver"}
+        '409': {description: "Turno cerrado, cara de otro turno o con ventas sin terminar"}
   /v1/turnos/actual/caras:
     put:
       summary: "Cambiar los surtidores del turno propio (permiso venta.crear)"
@@ -246,7 +260,7 @@ paths:
       security: [{sesion: []}]
       requestBody:
         required: true
-        content: {application/json: {schema: {type: object, required: [caras], properties: {caras: {type: array, minItems: 1, items: {type: integer, minimum: 1, maximum: 99}}}}}}
+        content: {application/json: {schema: {type: object, required: [caras], properties: {caras: {type: array, minItems: 1, items: {type: integer, minimum: 1, maximum: 99}}, operador: {type: string, description: "Id del operador. Solo con permiso turnos.asignar (asistente, gerente): abre el turno de otro usuario activo que pueda ver"}}}}}
       responses:
         '201': {description: "Turno ABIERTO", content: {application/json: {schema: {$ref: '#/components/schemas/Turno'}}}}
         '400': {description: "Caras inválidas"}

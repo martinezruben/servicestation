@@ -585,3 +585,5 @@ func (s *Servicio) AbrirTurno(operador, terminal string, caras []int) (*almacen.
 func (s *Servicio) CambiarCaras(operador string, caras []int) (*almacen.Turno, error) {
 	return s.alm.CambiarCaras(operador, caras, s.lecturas())
 }
+
+func (s *Servicio) Turno(id string) (*almacen.Turno, error) { return s.alm.Turno(id) }
