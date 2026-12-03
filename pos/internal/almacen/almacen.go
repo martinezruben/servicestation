@@ -151,6 +151,9 @@ func Abrir(ruta string) (*Almacen, error) {
 	if err := migrarTurnos(db); err != nil {
 		return nil, err
 	}
+	if err := migrarHuerfanas(db); err != nil {
+		return nil, err
+	}
 	return &Almacen{db: db}, nil
 }
 

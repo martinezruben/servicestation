@@ -15,6 +15,7 @@
 | Registrar / desactivar terminales | no | no | sí |
 | Abrir su turno (con sus surtidores) y cerrarlo | sí | sí | sí |
 | Abrir turno o cambiar surtidores a otro usuario | no | sí (operarios y ella misma) | sí (todos) |
+| Ver y resolver transacciones huérfanas | no | sí | sí |
 | Reporte de turnos de todos | no | sí | sí |
 | Reportes completos, precios, configuración | no | no | sí |
 

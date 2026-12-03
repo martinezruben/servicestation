@@ -194,6 +194,42 @@ paths:
         '404': {description: "No existe o es de otro operario"}
         '409': {description: "La venta no está en un estado cobrable"}
         '503': {description: "Fusion sin conexión"}
+  /v1/huerfanas:
+    get:
+      summary: "Transacciones huérfanas del Fusion (permiso huerfanas.resolver)"
+      description: |
+        Despachos del Fusion sin venta dueña en el POS. Mientras haya una sin resolver en una cara del turno,
+        el cierre de ese turno responde 409.
+      security: [{sesion: []}]
+      parameters:
+        - {name: estado, in: query, schema: {type: string, enum: [pendiente, resuelta]}, description: "Vacío = todas"}
+        - {name: limite, in: query, schema: {type: integer, default: 50, maximum: 100}}
+      responses:
+        '200': {description: "Lista, la más reciente primero", content: {application/json: {schema: {type: object, properties: {huerfanas: {type: array, items: {$ref: '#/components/schemas/Huerfana'}}}}}}}
+        '403': {description: "Sin permiso"}
+  /v1/huerfanas/{id}/resolucion:
+    post:
+      summary: "Resolver una huérfana con motivo y nota (permiso huerfanas.resolver)"
+      description: |
+        Deja constancia de quién, cuándo y por qué. No toca el Fusion: si la transacción sigue pendiente allí,
+        se limpia aparte (comando sin verificar contra el Fusion real).
+      security: [{sesion: []}]
+      parameters: [{name: id, in: path, required: true, schema: {type: integer}}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [motivo, nota]
+              properties:
+                motivo: {type: string, enum: [calibracion, cobrado_aparte, error_operativo, otro]}
+                nota: {type: string, minLength: 3, maxLength: 500}
+      responses:
+        '204': {description: "Resuelta"}
+        '400': {description: "Motivo no válido o nota vacía"}
+        '404': {description: "No existe"}
+        '409': {description: "Ya estaba resuelta"}
   /v1/turnos/{id}/caras:
     put:
       summary: "Cambiar los surtidores de un turno abierto ajeno (permiso turnos.asignar)"
@@ -235,7 +271,7 @@ paths:
       description: |
         Esperado = suma de las ventas CERRADA en efectivo del turno. Diferencia = contado − esperado (negativo = faltante).
         El cuadre queda congelado. Si hay ventas sin terminar (ni CERRADA, ni CANCELADA, ni FALLIDA): 409.
-        Las transacciones huérfanas del Fusion aún no bloquean el cierre (falta el flujo para resolverlas).
+        Si hay transacciones huérfanas sin resolver en alguna cara del turno: 409 (ver /v1/huerfanas).
       security: [{sesion: []}]
       requestBody:
         required: true
@@ -250,7 +286,7 @@ paths:
         '200': {description: "Turno CERRADO", content: {application/json: {schema: {$ref: '#/components/schemas/Turno'}}}}
         '400': {description: "efectivo_contado falta o es negativo"}
         '404': {description: "Sin turno abierto"}
-        '409': {description: "Hay ventas sin terminar"}
+        '409': {description: "Hay ventas sin terminar o huérfanas sin resolver en sus caras"}
   /v1/turnos:
     post:
       summary: "Abrir el turno propio indicando los surtidores que atiende (permiso venta.crear)"
@@ -392,6 +428,22 @@ components:
         enviada: {type: string, format: date-time}
         aplicada: {type: string, format: date-time}
         atraso_seg: {type: integer, description: "Segundos después de su hora a que se aplicó (solo si hubo atraso)"}
+    Huerfana:
+      type: object
+      properties:
+        id: {type: integer}
+        ts: {type: string, format: date-time}
+        cara: {type: integer}
+        fcc_seq: {type: integer}
+        token: {type: string}
+        monto: {type: number}
+        volumen: {type: number}
+        estado_fusion: {type: string}
+        resuelta: {type: boolean}
+        motivo: {type: string}
+        nota: {type: string}
+        resuelta_por: {type: string}
+        resuelta_en: {type: string, format: date-time}
     Turno:
       type: object
       properties:

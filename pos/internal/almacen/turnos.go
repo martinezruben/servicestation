@@ -13,16 +13,17 @@ import (
 )
 
 var (
-	ErrSinTurno        = errors.New("el operador no tiene turno abierto")
-	ErrTurnoPendiente  = errors.New("hay ventas sin terminar: cóbralas o cancélalas antes de cerrar el turno")
-	ErrTurnoCerrado    = errors.New("el turno ya está cerrado")
-	ErrTurnoRequerido  = errors.New("abre tu turno e indica tus surtidores antes de vender")
-	ErrTurnoAbierto    = errors.New("ya tienes un turno abierto")
-	ErrCarasInvalidas  = errors.New("indica al menos un surtidor (cara) válido, entre 1 y 99")
-	ErrCaraNoAsignada  = errors.New("ese surtidor no está asignado a tu turno")
-	ErrCaraEnOtroTurno = errors.New("un surtidor ya está asignado al turno abierto de otro operador")
-	ErrCaraYaUsada     = errors.New("ya soltaste ese surtidor en este turno: cierra el turno y abre otro para retomarlo")
-	ErrCaraConVentas   = errors.New("no puedes quitar un surtidor con ventas sin terminar en tu turno")
+	ErrSinTurno            = errors.New("el operador no tiene turno abierto")
+	ErrTurnoPendiente      = errors.New("hay ventas sin terminar: cóbralas o cancélalas antes de cerrar el turno")
+	ErrTurnoCerrado        = errors.New("el turno ya está cerrado")
+	ErrTurnoRequerido      = errors.New("abre tu turno e indica tus surtidores antes de vender")
+	ErrTurnoAbierto        = errors.New("ya tienes un turno abierto")
+	ErrCarasInvalidas      = errors.New("indica al menos un surtidor (cara) válido, entre 1 y 99")
+	ErrCaraNoAsignada      = errors.New("ese surtidor no está asignado a tu turno")
+	ErrCaraEnOtroTurno     = errors.New("un surtidor ya está asignado al turno abierto de otro operador")
+	ErrHuerfanasPendientes = errors.New("hay transacciones huérfanas sin resolver en los surtidores de este turno: un supervisor debe resolverlas antes del cierre")
+	ErrCaraYaUsada         = errors.New("ya soltaste ese surtidor en este turno: cierra el turno y abre otro para retomarlo")
+	ErrCaraConVentas       = errors.New("no puedes quitar un surtidor con ventas sin terminar en tu turno")
 )
 
 const (
@@ -458,6 +459,13 @@ func (a *Almacen) CerrarTurno(operador string, efectivoContado float64, lect map
 	}
 	if pend > 0 {
 		return nil, ErrTurnoPendiente
+	}
+	var hp int
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM huerfanas WHERE resuelta=0 AND cara IN (SELECT cara FROM turno_caras WHERE turno_id=?)`, t.ID).Scan(&hp); err != nil {
+		return nil, err
+	}
+	if hp > 0 {
+		return nil, ErrHuerfanasPendientes
 	}
 	b, _ := json.Marshal(cuadre{t.Ventas, t.Canceladas, t.Total, t.PorPago, t.PorCara, t.EfectivoEsperado})
 	for _, x := range t.Caras {
