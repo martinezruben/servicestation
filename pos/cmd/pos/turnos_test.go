@@ -1,6 +1,9 @@
 package main
 
 import (
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 
 	"estacion/pos/internal/almacen"
@@ -222,5 +225,47 @@ func TestSupervisorAsignaSurtidores(t *testing.T) {
 	e.llamar("POST", "/v1/turnos/actual/cierre", e.pista, tokA, map[string]any{"efectivo_contado": 0})
 	if c, _, _ := e.llamar("PUT", "/v1/turnos/"+id+"/caras", e.caja, as, map[string]any{"caras": []int{1}}); c != 409 {
 		t.Errorf("turno cerrado: %d", c)
+	}
+}
+
+func TestReporteDeTurnoPorAPI(t *testing.T) {
+	e := nuevoEntorno(t)
+	g := e.gerente()
+	idA, tokA := e.usuario(g, "Pedro", "OPERARIO", "2468", e.pista)
+	_, tokB := e.usuario(g, "Luis", "OPERARIO", "8642", e.pista2)
+	_, as := e.usuario(g, "Ana", "ASISTENTE", "9753", e.caja)
+	e.abrirTurno(e.pista, tokA, 1)
+	e.ventaCobrada("v1", idA, 1, "efectivo", 500)
+
+	texto := func(clave, tok, ruta string) (int, string) {
+		req, _ := http.NewRequest("GET", e.srv.URL+ruta, nil)
+		req.Header.Set("X-Terminal-Key", clave)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	c, txt := texto(e.pista, tokA, "/v1/turnos/actual/reporte")
+	if c != 200 || !strings.Contains(txt, "PARCIAL") || !strings.Contains(txt, "Pedro") || !strings.Contains(txt, "500.00") {
+		t.Fatalf("parcial propio: %d\n%s", c, txt)
+	}
+	_, m, _ := e.llamar("GET", "/v1/turnos/actual", e.pista, tokA, nil)
+	id := m["id"].(string)
+	e.llamar("POST", "/v1/turnos/actual/cierre", e.pista, tokA, map[string]any{"efectivo_contado": 500})
+	if c, txt := texto(e.pista, tokA, "/v1/turnos/"+id+"/reporte"); c != 200 || !strings.Contains(txt, "CUADRADO") {
+		t.Errorf("cerrado propio: %d\n%s", c, txt)
+	}
+	if c, _ := texto(e.caja, as, "/v1/turnos/"+id+"/reporte"); c != 200 {
+		t.Errorf("la asistente lo ve: %d", c)
+	}
+	if c, _ := texto(e.pista2, tokB, "/v1/turnos/"+id+"/reporte"); c != 404 {
+		t.Errorf("otro operario no lo ve: %d", c)
+	}
+	if c, _ := texto(e.pista, tokA, "/v1/turnos/actual/reporte"); c != 404 {
+		t.Errorf("sin turno abierto: %d", c)
 	}
 }
