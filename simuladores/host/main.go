@@ -231,7 +231,7 @@ func (h *host) admin(w http.ResponseWriter, r *http.Request) {
 		for _, id := range h.ordenTurnos {
 			cerrados = append(cerrados, h.turnos[id])
 		}
-		json.NewEncoder(w).Encode(map[string]any{"ordenes": h.ordenes, "turnos_cerrados": cerrados, "turnos_abiertos": h.abiertos, "directorio_rechazos": h.rechazosDir, "auditoria": h.auditoria,
+		json.NewEncoder(w).Encode(map[string]any{"ordenes": h.ordenes, "turnos_cerrados": cerrados, "turnos_abiertos": h.abiertos, "directorio_rechazos": h.rechazosDir, "auditoria": h.auditoria, "perfiles": raws(h.perfiles), "usuarios": raws(h.usuarios), "terminales": raws(h.terminales),
 			"ultima_solicitud": h.ultimaSol, "hace_seg": int(time.Since(h.ultimaVez).Seconds())})
 	default:
 		http.NotFound(w, r)
@@ -285,4 +285,12 @@ func (h *host) cambioPIN(id, idx string, base int) map[string]any {
 	h.usuarios = append(h.usuarios, item{len(h.usuarios) + 1, raw})
 	ack["aceptado"], ack["version"] = true, int(pv)+1
 	return ack
+}
+
+func raws(xs []item) []json.RawMessage {
+	out := make([]json.RawMessage, 0, len(xs))
+	for _, x := range xs {
+		out = append(out, x.Raw)
+	}
+	return out
 }

@@ -26,6 +26,8 @@ jobs:
         run: make build
       - name: Pruebas (con -race)
         run: make test
+      - name: Extremo a extremo (modo BOS)
+        run: make e2e-bos
 
   contrato:
     runs-on: ubuntu-latest
