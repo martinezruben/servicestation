@@ -5,8 +5,10 @@
 //	LLLLL|5|2|usuario|tipo|evento|destino|origen|param|param|...|^
 //
 // LLLLL = largo en bytes del cuerpo (desde "5|" hasta "^") menos 2.
-// Sin verificar: el formato de las respuestas y de los comandos de escritura (autorizar, limpiar).
-// Capturarlos con `sonda -modo router` antes de implementarlos.
+// Respuestas verificadas (sonda, 3 dic 2026): mismo marco; en RES_* el destino es la dirección del POS vista por el
+// Fusion ("192.168.1.2:38350") y el origen el módulo interno ("127.0.0.1:50069"); los eventos EVT_* traen usuario GUEST;
+// los parámetros son CLAVE=valor y terminan en "__PP=1".
+// Sin verificar: los comandos de escritura (autorizar, limpiar, cambiar precios) y el mensaje de vida.
 package router
 
 import (
