@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 
 	"estacion/pos/internal/acceso"
@@ -26,6 +27,8 @@ const (
 	claveCursorPerfiles   = "cursor_perfiles"
 	claveCursorUsuarios   = "cursor_usuarios"
 	claveCursorTerminales = "cursor_terminales"
+	claveAckAuditoria     = "ack_auditoria"
+	loteAuditoria         = 200
 	catalogoPermisos      = 1 // versión de contratos/permisos.md
 )
 
@@ -34,6 +37,7 @@ type Directorio interface {
 	AplicarDirectorio([]acceso.PerfilBOS, []acceso.UsuarioBOS) (acceso.ResultadoDirectorio, error)
 	CambiosPIN() ([]acceso.CambioPIN, error)
 	AplicarAckPIN([]acceso.AckPIN) error
+	Auditoria(desde int64, limite int) ([]acceso.EventoAcceso, error)
 	AplicarTerminales([]acceso.TerminalBOS) (acceso.ResultadoTerminales, error)
 }
 
@@ -118,12 +122,14 @@ type Solicitud struct {
 	// TurnosAbiertos: los turnos en curso ahora mismo (estado completo en cada ciclo, no acumulativo).
 	TurnosAbiertos []TurnoAbierto `json:"turnos_abiertos"`
 	// Directorio de usuarios: solo se envía si el POS está en modo BOS.
-	CatalogoPermisos   int                 `json:"catalogo_permisos,omitempty"`
-	CursorPerfiles     string              `json:"cursor_perfiles,omitempty"`
-	CursorUsuarios     string              `json:"cursor_usuarios,omitempty"`
-	CursorTerminales   string              `json:"cursor_terminales,omitempty"`
-	DirectorioRechazos []acceso.RechazoBOS `json:"directorio_rechazos,omitempty"`
-	CambiosPIN         []acceso.CambioPIN  `json:"cambios_pin,omitempty"`
+	CatalogoPermisos int    `json:"catalogo_permisos,omitempty"`
+	CursorPerfiles   string `json:"cursor_perfiles,omitempty"`
+	CursorUsuarios   string `json:"cursor_usuarios,omitempty"`
+	CursorTerminales string `json:"cursor_terminales,omitempty"`
+	// Auditoria: eventos de acceso con id > ack_auditoria (el último que el host confirmó). Se reenvían hasta el ack.
+	Auditoria          []acceso.EventoAcceso `json:"auditoria,omitempty"`
+	DirectorioRechazos []acceso.RechazoBOS   `json:"directorio_rechazos,omitempty"`
+	CambiosPIN         []acceso.CambioPIN    `json:"cambios_pin,omitempty"`
 }
 
 type TurnoAbierto struct {
@@ -163,6 +169,7 @@ type Respuesta struct {
 	AckPIN           []acceso.AckPIN      `json:"ack_pin"`
 	Terminales       []acceso.TerminalBOS `json:"terminales"`
 	CursorTerminales string               `json:"cursor_terminales"`
+	AckAuditoria     int64                `json:"ack_auditoria"`
 	IntervaloSeg     int                  `json:"intervalo_seg,omitempty"`
 	HoraHost         time.Time            `json:"hora_host"`
 }
@@ -214,6 +221,15 @@ func (c *Cliente) Ciclo(ctx context.Context) error {
 			return err
 		}
 		if curT, err = c.alm.SyncGet(claveCursorTerminales); err != nil {
+			return err
+		}
+		var ackAud int64
+		if v, e := c.alm.SyncGet(claveAckAuditoria); e != nil {
+			return e
+		} else {
+			ackAud, _ = strconv.ParseInt(v, 10, 64)
+		}
+		if sol.Auditoria, err = c.cfg.Directorio.Auditoria(ackAud, loteAuditoria); err != nil {
 			return err
 		}
 		sol.CatalogoPermisos, sol.CursorPerfiles, sol.CursorUsuarios, sol.CursorTerminales = catalogoPermisos, curP, curU, curT
@@ -274,6 +290,14 @@ func (c *Cliente) Ciclo(ctx context.Context) error {
 	for _, id := range r.AckTurnos {
 		if err := c.alm.MarcarTurnoSincronizado(id); err != nil {
 			return err
+		}
+	}
+	if c.cfg.Directorio != nil && r.AckAuditoria > 0 {
+		// solo vale un ack de algo que se envió (no más allá del último evento de este lote)
+		if n := len(sol.Auditoria); n > 0 && r.AckAuditoria <= sol.Auditoria[n-1].ID {
+			if err := c.alm.SyncSet(claveAckAuditoria, strconv.FormatInt(r.AckAuditoria, 10)); err != nil {
+				return err
+			}
 		}
 	}
 	if c.cfg.Directorio != nil && len(r.AckPIN) > 0 {

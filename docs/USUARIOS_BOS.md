@@ -61,7 +61,7 @@ Se agrega `origen` (`local` | `bos`) y `version` a `usuarios`, los permisos pasa
 4. POS: PIN común, cambio sube con versión, conflictos.
 5. POS: terminales sincronizadas desde el BOS — **hecho** (`acceso.AplicarTerminales`; en modo BOS crear/activar terminal da 403 `GESTIONADO_POR_BOS`, el desbloqueo por intentos sigue local; al primer `cursor_terminales` se desactivan las terminales locales y se cierran sus sesiones). `pos admin nueva-terminal` sigue existiendo para el modo autónomo (acceso físico a la base).
 6. Simulador del host: alta de usuarios/roles/terminales y reset de PIN (para probar todo lo anterior).
-7. Auditoría de accesos hacia el BOS.
+7. Auditoría de accesos hacia el BOS — **hecho** (`acceso.Auditoria`, `auditoria`/`ack_auditoria` en `/v1/sync`, por lotes de 200 con reenvío hasta el ack; el simulador la guarda sin duplicar y la muestra en `/admin/estado`).
 
 ## Decisiones (Ruben, 3 dic 2026)
 1. PIN común con el secreto de la cadena: **sí**.
