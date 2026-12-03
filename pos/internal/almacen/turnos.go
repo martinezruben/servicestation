@@ -21,6 +21,7 @@ var (
 	ErrCarasInvalidas  = errors.New("indica al menos un surtidor (cara) válido, entre 1 y 99")
 	ErrCaraNoAsignada  = errors.New("ese surtidor no está asignado a tu turno")
 	ErrCaraEnOtroTurno = errors.New("un surtidor ya está asignado al turno abierto de otro operador")
+	ErrCaraYaUsada     = errors.New("ya soltaste ese surtidor en este turno: cierra el turno y abre otro para retomarlo")
 	ErrCaraConVentas   = errors.New("no puedes quitar un surtidor con ventas sin terminar en tu turno")
 )
 
@@ -38,6 +39,7 @@ type Turno struct {
 	Estado           string             `json:"estado"`
 	Abierto          time.Time          `json:"abierto"`
 	Cerrado          *time.Time         `json:"cerrado,omitempty"`
+	Totalizadores    []Tramo            `json:"totalizadores"`
 	Caras            []int              `json:"caras"`      // surtidores que atiende en este turno
 	PorCara          map[string]float64 `json:"por_cara"`   // total CERRADA por cara (incluye caras que ya dejó)
 	Ventas           int                `json:"ventas"`     // ventas CERRADA del turno
@@ -48,6 +50,34 @@ type Turno struct {
 	EfectivoContado  *float64           `json:"efectivo_contado,omitempty"` // solo al cerrar
 	Diferencia       *float64           `json:"diferencia,omitempty"`       // contado − esperado (negativo = faltante)
 }
+
+// Lectura es el totalizador de una cara (suma de sus mangueras) en un momento.
+type Lectura struct {
+	Volumen float64 `json:"volumen"`
+	Monto   float64 `json:"monto"`
+}
+
+// Tramo es el período en que una cara estuvo asignada al turno, con la lectura del totalizador al empezar y al
+// terminar. Diferencia = (final − inicial) − vendido: distinta de cero indica despachos que el POS no registró
+// (o ventas sin cobrar/anuladas con volumen) y se revisa a mano.
+type Tramo struct {
+	Cara              int      `json:"cara"`
+	Activa            bool     `json:"activa"`
+	Estado            string   `json:"estado"` // ABIERTO, OK, DIFERENCIA, SIN_LECTURA
+	Inicial           *Lectura `json:"lectura_inicial,omitempty"`
+	Final             *Lectura `json:"lectura_final,omitempty"`
+	VendidoVolumen    float64  `json:"vendido_volumen"`
+	VendidoMonto      float64  `json:"vendido_monto"`
+	DiferenciaVolumen *float64 `json:"diferencia_volumen,omitempty"`
+	DiferenciaMonto   *float64 `json:"diferencia_monto,omitempty"`
+}
+
+const (
+	TramoAbierto    = "ABIERTO"
+	TramoOK         = "OK"
+	TramoDiferencia = "DIFERENCIA"
+	TramoSinLectura = "SIN_LECTURA"
+)
 
 type cuadre struct {
 	Ventas, Canceladas int
@@ -73,10 +103,16 @@ CREATE TABLE IF NOT EXISTS turno_caras(
   turno_id TEXT NOT NULL,
   cara INTEGER NOT NULL,
   activa INTEGER NOT NULL DEFAULT 1,
+  ini_vol REAL, ini_monto REAL, fin_vol REAL, fin_monto REAL,
   PRIMARY KEY(turno_id, cara)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_turno_abierto ON turnos(operador) WHERE estado='ABIERTO';`); err != nil {
 		return err
+	}
+	for _, col := range []string{"ini_vol", "ini_monto", "fin_vol", "fin_monto"} { // tabla creada antes de los totalizadores
+		if err := agregarColumna(db, "turno_caras", col, "REAL"); err != nil {
+			return err
+		}
 	}
 	rows, err := db.Query(`PRAGMA table_info(ventas)`)
 	if err != nil {
@@ -103,6 +139,48 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_turno_abierto ON turnos(operador) WHERE est
 	}
 	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS ix_ventas_turno ON ventas(turno_id)`)
 	return err
+}
+
+func agregarColumna(db *sql.DB, tabla, col, tipo string) error {
+	rows, err := db.Query(`PRAGMA table_info(` + tabla + `)`)
+	if err != nil {
+		return err
+	}
+	tiene := false
+	for rows.Next() {
+		var cid, nn, pk int
+		var nombre, t string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &nombre, &t, &nn, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		tiene = tiene || nombre == col
+	}
+	rows.Close()
+	if tiene {
+		return nil
+	}
+	_, err = db.Exec(`ALTER TABLE ` + tabla + ` ADD COLUMN ` + col + ` ` + tipo)
+	return err
+}
+
+func nulo(l *Lectura, vol bool) any {
+	if l == nil {
+		return nil
+	}
+	if vol {
+		return l.Volumen
+	}
+	return l.Monto
+}
+
+// lectura devuelve la del mapa, o nil si no hay.
+func lectura(m map[int]Lectura, cara int) *Lectura {
+	if l, ok := m[cara]; ok {
+		return &l
+	}
+	return nil
 }
 
 func idTurno() string {
@@ -140,7 +218,7 @@ func caraTomada(tx *sql.Tx, cara int, excepto string) (bool, error) {
 
 // AbrirTurno abre el turno del operador con los surtidores que va a atender. Una cara no puede estar
 // a la vez en los turnos abiertos de dos operadores.
-func (a *Almacen) AbrirTurno(operador, terminal string, caras []int) (*Turno, error) {
+func (a *Almacen) AbrirTurno(operador, terminal string, caras []int, lect map[int]Lectura) (*Turno, error) {
 	caras, err := normalizarCaras(caras)
 	if err != nil {
 		return nil, err
@@ -169,7 +247,8 @@ func (a *Almacen) AbrirTurno(operador, terminal string, caras []int) (*Turno, er
 		return nil, err
 	}
 	for _, c := range caras {
-		if _, err := tx.Exec(`INSERT INTO turno_caras(turno_id,cara) VALUES(?,?)`, id, c); err != nil {
+		l := lectura(lect, c)
+		if _, err := tx.Exec(`INSERT INTO turno_caras(turno_id,cara,ini_vol,ini_monto) VALUES(?,?,?,?)`, id, c, nulo(l, true), nulo(l, false)); err != nil {
 			return nil, err
 		}
 	}
@@ -180,7 +259,7 @@ func (a *Almacen) AbrirTurno(operador, terminal string, caras []int) (*Turno, er
 }
 
 // CambiarCaras reemplaza los surtidores del turno abierto. No deja quitar uno con ventas sin terminar.
-func (a *Almacen) CambiarCaras(operador string, caras []int) (*Turno, error) {
+func (a *Almacen) CambiarCaras(operador string, caras []int, lect map[int]Lectura) (*Turno, error) {
 	caras, err := normalizarCaras(caras)
 	if err != nil {
 		return nil, err
@@ -217,11 +296,31 @@ func (a *Almacen) CambiarCaras(operador string, caras []int) (*Turno, error) {
 			return nil, ErrCaraEnOtroTurno
 		}
 	}
-	if _, err := tx.Exec(`UPDATE turno_caras SET activa=0 WHERE turno_id=?`, t.ID); err != nil {
-		return nil, err
+	actuales := map[int]bool{}
+	for _, x := range t.Caras {
+		actuales[x] = true
 	}
-	for _, c := range caras {
-		if _, err := tx.Exec(`INSERT INTO turno_caras(turno_id,cara,activa) VALUES(?,?,1) ON CONFLICT(turno_id,cara) DO UPDATE SET activa=1`, t.ID, c); err != nil {
+	for _, x := range t.Caras { // las que suelta: cierran su tramo con la lectura de ahora
+		if !nuevas[x] {
+			l := lectura(lect, x)
+			if _, err := tx.Exec(`UPDATE turno_caras SET activa=0, fin_vol=?, fin_monto=? WHERE turno_id=? AND cara=?`, nulo(l, true), nulo(l, false), t.ID, x); err != nil {
+				return nil, err
+			}
+		}
+	}
+	for _, x := range caras { // las nuevas: abren tramo; una que ya soltó no vuelve en el mismo turno
+		if actuales[x] {
+			continue
+		}
+		var n int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM turno_caras WHERE turno_id=? AND cara=?`, t.ID, x).Scan(&n); err != nil {
+			return nil, err
+		}
+		if n > 0 {
+			return nil, ErrCaraYaUsada
+		}
+		l := lectura(lect, x)
+		if _, err := tx.Exec(`INSERT INTO turno_caras(turno_id,cara,ini_vol,ini_monto) VALUES(?,?,?,?)`, t.ID, x, nulo(l, true), nulo(l, false)); err != nil {
 			return nil, err
 		}
 	}
@@ -282,6 +381,9 @@ func (a *Almacen) turnoDonde(cond string, args ...any) (*Turno, error) {
 		json.Unmarshal([]byte(resumen), &r) // el cierre congela el cuadre
 		t.Ventas, t.Canceladas, t.Total, t.PorPago, t.PorCara, t.EfectivoEsperado = r.Ventas, r.Canceladas, r.Total, r.PorPago, r.PorCara, r.EfectivoEsperado
 	} else if err := a.resumir(&t); err != nil {
+		return nil, err
+	}
+	if err := a.tramos(&t); err != nil {
 		return nil, err
 	}
 	rc, err := a.db.Query(`SELECT cara FROM turno_caras WHERE turno_id=? AND activa=1 ORDER BY cara`, t.ID)
@@ -345,7 +447,7 @@ func (a *Almacen) resumir(t *Turno) error {
 }
 
 // CerrarTurno congela el cuadre del turno abierto del operador. Falla si quedan ventas sin terminar.
-func (a *Almacen) CerrarTurno(operador string, efectivoContado float64) (*Turno, error) {
+func (a *Almacen) CerrarTurno(operador string, efectivoContado float64, lect map[int]Lectura) (*Turno, error) {
 	t, err := a.TurnoAbierto(operador)
 	if err != nil {
 		return nil, err
@@ -358,6 +460,12 @@ func (a *Almacen) CerrarTurno(operador string, efectivoContado float64) (*Turno,
 		return nil, ErrTurnoPendiente
 	}
 	b, _ := json.Marshal(cuadre{t.Ventas, t.Canceladas, t.Total, t.PorPago, t.PorCara, t.EfectivoEsperado})
+	for _, x := range t.Caras {
+		l := lectura(lect, x)
+		if _, err := a.db.Exec(`UPDATE turno_caras SET fin_vol=?, fin_monto=? WHERE turno_id=? AND cara=? AND activa=1`, nulo(l, true), nulo(l, false), t.ID, x); err != nil {
+			return nil, err
+		}
+	}
 	res, err := a.db.Exec(`UPDATE turnos SET estado='CERRADO', cerrado=?, resumen=?, efectivo_contado=? WHERE id=? AND estado='ABIERTO'`,
 		ahora(), string(b), efectivoContado, t.ID)
 	if err != nil {
@@ -399,4 +507,60 @@ func (a *Almacen) Turnos(operador string, limite int) ([]*Turno, error) {
 		out = append(out, t)
 	}
 	return out, nil
+}
+
+// tramos arma el cuadre por totalizador de cada cara del turno.
+func (a *Almacen) tramos(t *Turno) error {
+	t.Totalizadores = []Tramo{}
+	rows, err := a.db.Query(`SELECT cara, activa, ini_vol, ini_monto, fin_vol, fin_monto FROM turno_caras WHERE turno_id=? ORDER BY cara`, t.ID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var x Tramo
+		var act int
+		var iv, im, fv, fm sql.NullFloat64
+		if err := rows.Scan(&x.Cara, &act, &iv, &im, &fv, &fm); err != nil {
+			return err
+		}
+		x.Activa = act == 1
+		if iv.Valid && im.Valid {
+			x.Inicial = &Lectura{Volumen: iv.Float64, Monto: im.Float64}
+		}
+		if fv.Valid && fm.Valid {
+			x.Final = &Lectura{Volumen: fv.Float64, Monto: fm.Float64}
+		}
+		t.Totalizadores = append(t.Totalizadores, x)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	tol := a.Tolerancia
+	if tol <= 0 {
+		tol = 0.01
+	}
+	for i := range t.Totalizadores {
+		x := &t.Totalizadores[i]
+		if err := a.db.QueryRow(`SELECT COALESCE(SUM(volumen),0), COALESCE(SUM(monto),0) FROM ventas WHERE turno_id=? AND cara=? AND estado='CERRADA'`, t.ID, x.Cara).
+			Scan(&x.VendidoVolumen, &x.VendidoMonto); err != nil {
+			return err
+		}
+		x.VendidoVolumen, x.VendidoMonto = redondear(x.VendidoVolumen), redondear(x.VendidoMonto)
+		switch {
+		case x.Activa && t.Estado == TurnoAbierto:
+			x.Estado = TramoAbierto
+		case x.Inicial == nil || x.Final == nil:
+			x.Estado = TramoSinLectura
+		default:
+			dv := redondear((x.Final.Volumen - x.Inicial.Volumen) - x.VendidoVolumen)
+			dm := redondear((x.Final.Monto - x.Inicial.Monto) - x.VendidoMonto)
+			x.DiferenciaVolumen, x.DiferenciaMonto = &dv, &dm
+			x.Estado = TramoOK
+			if math.Abs(dv) > tol || math.Abs(dm) > tol {
+				x.Estado = TramoDiferencia
+			}
+		}
+	}
+	return nil
 }

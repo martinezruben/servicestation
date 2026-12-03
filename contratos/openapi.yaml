@@ -206,7 +206,7 @@ paths:
         '200': {description: "Turno", content: {application/json: {schema: {$ref: '#/components/schemas/Turno'}}}}
         '400': {description: "Caras inválidas"}
         '404': {description: "Sin turno abierto"}
-        '409': {description: "Cara de otro turno o con ventas sin terminar"}
+        '409': {description: "Cara de otro turno, con ventas sin terminar, o que ya soltó en este turno"}
   /v1/turnos/actual:
     get:
       summary: "Turno abierto del usuario con el cuadre en vivo"
@@ -388,6 +388,24 @@ components:
         abierto: {type: string, format: date-time}
         cerrado: {type: string, format: date-time}
         caras: {type: array, items: {type: integer}, description: "Surtidores que atiende en el turno"}
+        totalizadores:
+          type: array
+          description: |
+            Cuadre por totalizador de cada cara del turno (incluye las que ya soltó). Se lee el totalizador del Fusion al abrir,
+            al sumar o soltar la cara y al cerrar. diferencia = (final − inicial) − vendido; fuera de la tolerancia (0.01) el
+            tramo queda DIFERENCIA (despachos que el POS no registró). Sin lectura (Fusion caído) queda SIN_LECTURA.
+          items:
+            type: object
+            properties:
+              cara: {type: integer}
+              activa: {type: boolean}
+              estado: {type: string, enum: [ABIERTO, OK, DIFERENCIA, SIN_LECTURA]}
+              lectura_inicial: {type: object, properties: {volumen: {type: number}, monto: {type: number}}}
+              lectura_final: {type: object, properties: {volumen: {type: number}, monto: {type: number}}}
+              vendido_volumen: {type: number}
+              vendido_monto: {type: number}
+              diferencia_volumen: {type: number}
+              diferencia_monto: {type: number}
         por_cara: {type: object, additionalProperties: {type: number}, description: "Total de ventas CERRADA por cara (incluye caras que ya dejó)"}
         ventas: {type: integer, description: "Ventas CERRADA del turno"}
         canceladas: {type: integer, description: "Ventas CANCELADA o FALLIDA"}
