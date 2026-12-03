@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"estacion/pos/internal/almacen"
+	"estacion/pos/internal/fcc"
 	"estacion/pos/internal/fdc"
 	"estacion/pos/internal/venta"
 )
@@ -30,6 +31,8 @@ type Config struct {
 	App    string
 	WS     string
 	// Productos que sirve cada manguera por surtidor se leen del Fusion; aquí solo tolerancia de lectura
+	// Conectar abre la conexión con el Fusion; por defecto IFSF FDC.
+	Conectar          fcc.Conectar
 	ToleranciaVolumen float64
 	// cada cuánto se compara el estado local con el del Fusion (además de al conectar)
 	IntervaloReconciliacion time.Duration
@@ -40,7 +43,7 @@ type Servicio struct {
 	alm   *almacen.Almacen
 	log   *slog.Logger
 	mu    sync.RWMutex
-	fcc   *fdc.Cliente
+	fcc   fcc.Conector
 	recMu sync.Mutex
 }
 
@@ -58,7 +61,7 @@ func Nuevo(cfg Config, alm *almacen.Almacen, log *slog.Logger) *Servicio {
 func (s *Servicio) Arrancar(ctx context.Context) {
 	espera := time.Second
 	for ctx.Err() == nil {
-		c, err := fdc.Conectar(s.cfg.DirFCC, s.cfg.App, s.cfg.WS)
+		c, err := s.conectar()(s.cfg.DirFCC, s.cfg.App, s.cfg.WS)
 		if err != nil {
 			s.log.Warn("no conecta con el Fusion", "err", err, "reintento", espera)
 			select {
@@ -86,7 +89,14 @@ func (s *Servicio) Arrancar(ctx context.Context) {
 	}
 }
 
-func (s *Servicio) procesar(ctx context.Context, c *fdc.Cliente) {
+func (s *Servicio) conectar() fcc.Conectar {
+	if s.cfg.Conectar != nil {
+		return s.cfg.Conectar
+	}
+	return fdc.ConectarFCC
+}
+
+func (s *Servicio) procesar(ctx context.Context, c fcc.Conector) {
 	t := time.NewTicker(s.cfg.IntervaloReconciliacion)
 	defer t.Stop()
 	for {
@@ -97,7 +107,7 @@ func (s *Servicio) procesar(ctx context.Context, c *fdc.Cliente) {
 			return
 		case <-c.Cerrado():
 			return
-		case ev := <-c.Eventos:
+		case ev := <-c.Notificar():
 			s.evento(c, ev)
 		}
 	}
@@ -109,7 +119,7 @@ func (s *Servicio) Conectado() bool {
 	return s.fcc != nil
 }
 
-func (s *Servicio) cliente() (*fdc.Cliente, error) {
+func (s *Servicio) cliente() (fcc.Conector, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.fcc == nil {
@@ -182,8 +192,8 @@ func (s *Servicio) CrearVenta(p Pedido) (*almacen.Venta, error) {
 		prods = []int{p.Producto}
 	}
 	if err := c.Autorizar(p.Cara, p.Monto, v.Token, true, prods); err != nil {
-		var ef *fdc.ErrFCC
-		if errors.As(err, &ef) || errors.Is(err, fdc.ErrSinConexion) {
+		var ef *fcc.ErrFCC
+		if errors.As(err, &ef) || errors.Is(err, fcc.ErrSinConexion) {
 			s.alm.Transicion(v.ID, venta.Fallida, err.Error(), nil)
 			return s.alm.Obtener(v.ID)
 		}
@@ -200,13 +210,10 @@ func (s *Servicio) CrearVenta(p Pedido) (*almacen.Venta, error) {
 	return s.alm.Obtener(v.ID)
 }
 
-func (s *Servicio) evento(c *fdc.Cliente, ev fdc.Evento) {
-	switch ev.Tipo {
-	case "FPStateChange":
-		e, err := fdc.ParsearEstado(ev)
-		if err != nil {
-			return
-		}
+func (s *Servicio) evento(c fcc.Conector, ev fcc.Evento) {
+	switch {
+	case ev.Estado != nil:
+		e := ev.Estado
 		v, err := s.alm.ActivaDeCara(e.Dispositivo)
 		if err != nil {
 			return
@@ -217,16 +224,16 @@ func (s *Servicio) evento(c *fdc.Cliente, ev fdc.Evento) {
 		case "FDC_FUELLING":
 			s.alm.Transicion(v.ID, venta.Despachando, "", nil)
 		}
-	case "FuelSaleTrx":
-		t, err := fdc.ParsearVenta(ev)
-		if err != nil || t.Estado != "Locked" && t.Estado != "Payable" {
+	case ev.Venta != nil:
+		t := *ev.Venta
+		if t.Estado != "Locked" && t.Estado != "Payable" {
 			return
 		}
 		s.ventaTerminada(c, t)
 	}
 }
 
-func (s *Servicio) ventaTerminada(c *fdc.Cliente, t fdc.VentaFCC) {
+func (s *Servicio) ventaTerminada(c fcc.Conector, t fcc.VentaFCC) {
 	v, err := s.alm.PorToken(t.Token)
 	if err != nil {
 		// venta del Fusion sin dueño en este sistema: se registra para revisión
@@ -285,7 +292,7 @@ func (s *Servicio) Cobrar(id string) (*almacen.Venta, error) {
 		return nil, err // queda COBRANDO; se reintenta al reconectar
 	}
 	if err := c.Limpiar(v.Cara, v.FccSeq); err != nil {
-		var ef *fdc.ErrFCC
+		var ef *fcc.ErrFCC
 		if errors.As(err, &ef) && ef.Codigo == "ERRCD_NOTRANS" {
 			// ya estaba limpia en el Fusion: se considera cerrada
 		} else {
@@ -302,7 +309,7 @@ func (s *Servicio) Obtener(id string) (*almacen.Venta, error) { return s.alm.Obt
 
 // reconciliar compara las transacciones y el estado de los surtidores del Fusion con las ventas locales.
 // Se ejecuta al (re)conectar y cada cierto tiempo. Es idempotente.
-func (s *Servicio) reconciliar(c *fdc.Cliente) {
+func (s *Servicio) reconciliar(c fcc.Conector) {
 	s.recMu.Lock()
 	defer s.recMu.Unlock()
 	trx, err := c.Detalles()
@@ -315,7 +322,7 @@ func (s *Servicio) reconciliar(c *fdc.Cliente) {
 		s.log.Warn("reconciliación: no se pudo leer el estado de surtidores", "err", err)
 		return
 	}
-	enFusion := map[string]fdc.VentaFCC{}
+	enFusion := map[string]fcc.VentaFCC{}
 	for _, t := range trx {
 		enFusion[t.Token] = t
 		v, err := s.alm.PorToken(t.Token)

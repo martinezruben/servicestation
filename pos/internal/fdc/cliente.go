@@ -5,7 +5,7 @@ package fdc
 import (
 	"encoding/binary"
 	"encoding/xml"
-	"errors"
+	"estacion/pos/internal/fcc"
 	"fmt"
 	"io"
 	"net"
@@ -17,14 +17,12 @@ import (
 )
 
 var (
-	ErrSinConexion = errors.New("fdc: sin conexión")
-	ErrTimeout     = errors.New("fdc: tiempo de espera agotado")
+	ErrSinConexion = fcc.ErrSinConexion
+	ErrTimeout     = fcc.ErrTimeout
 )
 
 // ErrFCC es un error de negocio devuelto por el Fusion (ErrorCode distinto de ERRCD_OK).
-type ErrFCC struct{ Codigo string }
-
-func (e *ErrFCC) Error() string { return "fcc: " + e.Codigo }
+type ErrFCC = fcc.ErrFCC
 
 // Respuesta de una petición.
 type Respuesta struct {
@@ -39,26 +37,9 @@ type Evento struct {
 	XML  string
 }
 
-// VentaFCC es una transacción de combustible informada por el Fusion.
-type VentaFCC struct {
-	Dispositivo  int
-	Manguera     int
-	Seq          int
-	Estado       string
-	Token        string
-	Monto        float64
-	Volumen      float64
-	Precio       float64
-	Producto     int
-	BloqueadaPor string
-}
+type VentaFCC = fcc.VentaFCC
 
-// EstadoSurtidor de un FPStateChange.
-type EstadoSurtidor struct {
-	Dispositivo  int
-	Estado       string
-	BloqueadoPor string
-}
+type EstadoSurtidor = fcc.EstadoSurtidor
 
 type Cliente struct {
 	app, ws string
@@ -258,11 +239,7 @@ func (c *Cliente) Limpiar(dev, seq int) error {
 	return c.orden("ClearFuelSaleTrx", fmt.Sprintf(`<DeviceClass Type="FP" DeviceID="%d" TransactionSeqNo="%d"/>`, dev, seq))
 }
 
-// Totalizador por manguera.
-type Totalizador struct {
-	Dispositivo, Manguera int
-	Monto, Volumen        float64
-}
+type Totalizador = fcc.Totalizador
 
 type xmlTotales struct {
 	Dev []struct {

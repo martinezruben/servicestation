@@ -150,3 +150,31 @@ func TestSurtidorOcupadoYLimite(t *testing.T) {
 		t.Fatalf("esperaba DEVLOCK: %s", r)
 	}
 }
+
+// Regresión: difundir lee el estado de las sesiones mientras otras hacen LogOn/LogOff.
+// Antes de proteger logged/app con el candado, -race lo detectaba de forma intermitente.
+func TestLogOnConcurrenteConDifusion(t *testing.T) {
+	f := nuevo("FDC_READY", 5, 10*time.Millisecond, 10*time.Millisecond)
+	fin := make(chan struct{})
+	hecho := make(chan struct{})
+	go func() {
+		defer close(hecho)
+		for {
+			select {
+			case <-fin:
+				return
+			default:
+				f.difundir("<x/>")
+				time.Sleep(time.Millisecond)
+			}
+		}
+	}()
+	for i := 0; i < 20; i++ {
+		c := conectar(t, f)
+		c.enviar(req("LogOn", fmt.Sprintf("POS%d", i), "1", "<InterfaceVersion>1.0</InterfaceVersion>"))
+		c.hasta(`OverallResult="Success"`) // la difusión puede llegar antes que la respuesta
+		c.c.Close()
+	}
+	close(fin)
+	<-hecho
+}

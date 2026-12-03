@@ -12,6 +12,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -131,11 +132,13 @@ func (f *fcc) difundir(x string) {
 	}
 }
 
-var msgID = 0
+var msgSeq atomic.Int64
+
+func sigMsgID() int { return int(msgSeq.Add(1)) }
 
 func (f *fcc) fpStateChange(i int) string {
 	s := f.surt[i-1]
-	msgID++
+	id := sigMsgID()
 	var nz strings.Builder
 	for n := 1; n <= 3; n++ {
 		up := "NozzleDown"
@@ -152,11 +155,11 @@ func (f *fcc) fpStateChange(i int) string {
             <LockingApplicationSender>%s</LockingApplicationSender>
 %s        </DeviceClass>
     </FDCdata>
-</FDCMessage>`, msgID, ts(), i, i, s.Estado, s.Locked, nz.String())
+</FDCMessage>`, id, ts(), i, i, s.Estado, s.Locked, nz.String())
 }
 
 func (f *fcc) fuelSaleTrx(v *venta) string {
-	msgID++
+	id := sigMsgID()
 	return fmt.Sprintf(`<FDCMessage MessageType="FuelSaleTrx" ApplicationSender="FDC" WorkstationID="FDC01" MessageID="%d" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
     <FDCdata>
         <FDCTimeStamp>%s</FDCTimeStamp>
@@ -173,7 +176,7 @@ func (f *fcc) fuelSaleTrx(v *venta) string {
             <ErrorCode>ERRCD_OK</ErrorCode>
         </DeviceClass>
     </FDCdata>
-</FDCMessage>`, msgID, ts(), v.Pump, v.Pump, v.Nozzle, v.Seq, v.Estado, v.Token, v.Monto, v.Volumen, v.Precio, v.Producto, v.LockedBy, v.AuthBy)
+</FDCMessage>`, id, ts(), v.Pump, v.Pump, v.Nozzle, v.Seq, v.Estado, v.Token, v.Monto, v.Volumen, v.Precio, v.Producto, v.LockedBy, v.AuthBy)
 }
 
 func atoi(s string) int {
@@ -241,12 +244,16 @@ func (f *fcc) manejar(s *sesion, m *mensaje) {
 			s.enviar(resp(m, "ValidationError", ""))
 			return
 		}
+		f.mu.Lock()
 		s.logged, s.app, s.ws = true, m.App, m.WS
+		f.mu.Unlock()
 		s.enviar(resp(m, "Success", "        <InterfaceVersion>1.0</InterfaceVersion>\n        <ErrorCode>ERRCD_OK</ErrorCode>\n"))
 		return
 	case "LogOff":
 		s.enviar(ok(m, ""))
+		f.mu.Lock()
 		s.logged = false
+		f.mu.Unlock()
 		return
 	}
 	if !s.logged {
@@ -452,13 +459,15 @@ func (f *fcc) servir(c net.Conn) {
 			case <-stop:
 				return
 			case <-t.C:
-				if s.logged && time.Since(s.ultimo) > 30*time.Second {
+				f.mu.Lock()
+				logged, app, ws, ultimo := s.logged, s.app, s.ws, s.ultimo
+				f.mu.Unlock()
+				if logged && time.Since(ultimo) > 30*time.Second {
 					c.Close()
 					return
 				}
-				if s.logged {
-					msgID++
-					s.enviar(fmt.Sprintf(`<FDCMessage MessageType="FDC_Ready" ApplicationSender="%s" WorkstationID="%s" MessageID="%d" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><FDCdata><FDCTimeStamp>%s</FDCTimeStamp></FDCdata></FDCMessage>`, s.app, s.ws, msgID, ts()))
+				if logged {
+					s.enviar(fmt.Sprintf(`<FDCMessage MessageType="FDC_Ready" ApplicationSender="%s" WorkstationID="%s" MessageID="%d" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><FDCdata><FDCTimeStamp>%s</FDCTimeStamp></FDCdata></FDCMessage>`, app, ws, sigMsgID(), ts()))
 				}
 			}
 		}
@@ -481,7 +490,9 @@ func (f *fcc) servir(c net.Conn) {
 			s.enviar(`<ServiceResponse RequestType="" ApplicationSender="" WorkstationID="" RequestID="" OverallResult="ValidationError" />`)
 			continue
 		}
+		f.mu.Lock()
 		s.ultimo = time.Now()
+		f.mu.Unlock()
 		f.manejar(s, &m)
 	}
 }
