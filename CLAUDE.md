@@ -26,7 +26,8 @@ Dueño: Ruben (Santo Domingo). Idioma de trabajo: **español**. Respuestas corta
 - Secciones según permisos: Tablero (caras en vivo por sondeo cada 2 s, ventas en curso, chips Fusion/Modo BOS), Ventas (filtros), Turnos (mi turno, reporte 58 mm, turnos recientes, huérfanas con resolución), Precios (cambio → orden al Fusion), Accesos (usuarios y terminales de solo lectura; desbloqueo local).
 - Tablero: clic en una cara abre el contexto (venta actual con lecturas y últimas ventas, solo lectura); "Por cobrar" sale de las ventas COLGADA/COBRANDO.
 - Diseño: sigue el canvas de diseño de Ruben (tema oscuro con vidrio, barra superior, riel lateral, caras con colores por estado). Del diseño solo están con datos reales Tablero (caras), Ventas, Turnos, Precios y Accesos; tanques, lecturas, sync, reportes, config, "Paro total" y preautorizar/cobrar desde el panel faltan (la API aún no los da).
-- Sin dependencias ni paso de compilación; todo texto de la API entra con `textContent`; CSP estricta (`default-src 'self'`, sin inline). `/v1/eventos` (WebSocket) no se usa aún: el navegador no puede mandar `X-Terminal-Key`.
+- Tiempo real: el tablero abre `/v1/eventos` con un ticket de un solo uso (`POST /v1/eventos/ticket`, 30 s; el navegador no puede mandar `X-Terminal-Key`); cada evento dispara una lectura, sondeo de respaldo cada 10 s y, si cae el socket, cada 2 s con reintentos. Chip "En vivo"/"Sondeo".
+- Sin dependencias ni paso de compilación; todo texto de la API entra con `textContent`; CSP estricta (`default-src 'self'`, sin inline). El ticket nunca vale como sesión en otra ruta.
 - Probado con Playwright (escritorio y móvil) contra `bin/pos` + `bin/sim-fcc`; sin pruebas automáticas de UI en el repo (solo que se sirve con sus cabeceras).
 
 ## Flujo
