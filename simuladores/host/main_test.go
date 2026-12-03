@@ -157,3 +157,32 @@ func TestSimuladorAceptaCambioDePINSoloDesdeLaVersionVigente(t *testing.T) {
 		t.Fatalf("desconocido: %v", a)
 	}
 }
+
+func TestSyncEntregaTerminalesPorCursor(t *testing.T) {
+	srv := httptest.NewServer(nuevo("k", "EST01", 30))
+	defer srv.Close()
+	llamar := func(path, body string) map[string]any {
+		req, _ := http.NewRequest("POST", srv.URL+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer k")
+		r, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Body.Close()
+		var m map[string]any
+		json.NewDecoder(r.Body).Decode(&m)
+		return m
+	}
+	llamar("/admin/terminales", `{"id":"t-1","nombre":"Pista A","tipo":"pista","activa":true,"clave_hash":"`+strings.Repeat("a", 64)+`","version":1}`)
+	m := llamar("/v1/sync", `{"estacion":"EST01","catalogo_permisos":1}`)
+	if len(m["terminales"].([]any)) != 1 || m["cursor_terminales"] != "1" {
+		t.Fatalf("primer pedido: %v", m)
+	}
+	m = llamar("/v1/sync", `{"estacion":"EST01","catalogo_permisos":1,"cursor_terminales":"1"}`)
+	if len(m["terminales"].([]any)) != 0 || m["cursor_terminales"] != "1" {
+		t.Fatalf("con cursor no repite: %v", m)
+	}
+	if m := llamar("/v1/sync", `{"estacion":"EST01"}`); m["terminales"] != nil {
+		t.Fatalf("sin modo BOS no hay terminales: %v", m)
+	}
+}

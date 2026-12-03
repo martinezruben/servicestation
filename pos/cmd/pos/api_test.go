@@ -290,3 +290,14 @@ func TestModoBOSBloqueaAdministracionDeUsuariosPorAPI(t *testing.T) {
 		t.Errorf("listar: %d", code)
 	}
 }
+
+func TestModoBOSBloqueaAdministracionDeTerminalesPorAPI(t *testing.T) {
+	e := nuevoEntorno(t)
+	g := e.gerente()
+	e.acc.ActivarModoBOS()
+	_, ts, _ := e.llamar("GET", "/v1/terminales", e.panel, g, nil)
+	_ = ts
+	if code, m, _ := e.llamar("POST", "/v1/terminales", e.panel, g, map[string]string{"nombre": "Nueva", "tipo": "pista"}); code != 403 || m["codigo"] != "GESTIONADO_POR_BOS" {
+		t.Errorf("crear: %d %v", code, m)
+	}
+}

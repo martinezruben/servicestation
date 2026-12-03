@@ -59,7 +59,7 @@ Se agrega `origen` (`local` | `bos`) y `version` a `usuarios`, los permisos pasa
 2. POS: tabla `perfiles` (permisos por perfil; fábrica en modo autónomo) sin cambiar el comportamiento.
 3. POS: usuarios y perfiles sincronizados desde el BOS, modo BOS, bajas cierran sesiones — **hecho** (`acceso.AplicarDirectorio`, cliente de sync, simulador del host). Con `-host-url` el POS entra en modo BOS: crear/editar usuarios, reset de PIN y `primer-gerente` responden 403 `GESTIONADO_POR_BOS`; al primer directorio recibido se desactivan los usuarios locales y se cierran sus sesiones. Un usuario rechazado (nombre o PIN repetido, sin PIN) no frena a los demás: se registra y se avisa al host en `directorio_rechazos`. Pendiente de etapas 4–5: el PIN sigue verificándose con el secreto local (el `pin.idx` que manda el BOS debe calcularse igual hasta tener secreto de la cadena) y las terminales siguen siendo locales.
 4. POS: PIN común, cambio sube con versión, conflictos.
-5. POS: terminales sincronizadas desde el BOS.
+5. POS: terminales sincronizadas desde el BOS — **hecho** (`acceso.AplicarTerminales`; en modo BOS crear/activar terminal da 403 `GESTIONADO_POR_BOS`, el desbloqueo por intentos sigue local; al primer `cursor_terminales` se desactivan las terminales locales y se cierran sus sesiones). `pos admin nueva-terminal` sigue existiendo para el modo autónomo (acceso físico a la base).
 6. Simulador del host: alta de usuarios/roles/terminales y reset de PIN (para probar todo lo anterior).
 7. Auditoría de accesos hacia el BOS.
 
