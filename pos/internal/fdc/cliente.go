@@ -201,8 +201,10 @@ func (c *Cliente) Peticion(tipo, cuerpo string, espera time.Duration) (*Respuest
 	}
 }
 
-func (c *Cliente) orden(tipo, cuerpo string) error {
-	r, err := c.Peticion(tipo, cuerpo, 5*time.Second)
+func (c *Cliente) orden(tipo, cuerpo string) error { return c.ordenEspera(tipo, cuerpo, 5*time.Second) }
+
+func (c *Cliente) ordenEspera(tipo, cuerpo string, espera time.Duration) error {
+	r, err := c.Peticion(tipo, cuerpo, espera)
 	if err != nil {
 		return err
 	}
@@ -387,16 +389,18 @@ func (c *Cliente) Estados() (map[int]string, error) {
 	return out, nil
 }
 
-// CambiarPrecios envía ChangeFuelPrice con la forma del estándar IFSF Part 3-27 §14.12:
+// CambiarPrecios envía ChangeFuelPrice con la forma del estándar IFSF Part 3-27 §14.12 SIN la etiqueta
+// EffectiveDateTime:
 //
-//	<Product ProductNo="3"><FuelMode ModeNo="1"><PriceNew>1.039</PriceNew><EffectiveDateTime></EffectiveDateTime></FuelMode></Product>
+//	<Product ProductNo="3"><FuelMode ModeNo="1"><PriceNew>1.039</PriceNew></FuelMode></Product>
 //
-// EffectiveDateTime vacío = cambio inmediato (el Fusion ejecuta enseguida; el POS guarda su propio calendario y
-// por eso nunca usa la programación del Fusion). El ejemplo del estándar trae UN producto por petición, así que se
-// manda una petición por producto, en orden: si una falla, las anteriores ya quedaron aplicadas; el servicio lo
-// detecta porque siempre lee los precios después (Precios) y reintenta la orden completa, que es idempotente.
-// Modo de precio 1 (el único del laboratorio). La forma exacta que acepta el Fusion de Wayne AÚN NO está verificada:
-// sus XSD son estrictos y el laboratorio rechazó con ValidationError otras formas (ver CLAUDE.md).
+// VERIFICADO en el Fusion de laboratorio (sonda v8, 3 dic 2026): con esa forma responde Success y cambia el precio en
+// todos los DSP; con `<EffectiveDateTime></EffectiveDateTime>` vacío responde ValidationError. Sin fecha el cambio es
+// inmediato. El Fusion tarda ~7 s en responder (actualiza los surtidores), por eso la espera es de 20 s, y después
+// manda el no solicitado FuelPriceChange (el conector lo ignora). El POS guarda su propio calendario y nunca usa la
+// programación del Fusion. Un producto por petición, en orden: si una falla, las anteriores ya quedaron aplicadas; el
+// servicio lo detecta porque siempre lee los precios después (Precios) y reintenta la orden completa (idempotente).
+// Modo de precio 1 (el único del laboratorio).
 func (c *Cliente) CambiarPrecios(precios map[int]float64) error {
 	prods := make([]int, 0, len(precios))
 	for p := range precios {
@@ -404,9 +408,9 @@ func (c *Cliente) CambiarPrecios(precios map[int]float64) error {
 	}
 	sort.Ints(prods)
 	for _, p := range prods {
-		cuerpo := fmt.Sprintf(`<Product ProductNo="%d"><FuelMode ModeNo="1"><PriceNew>%s</PriceNew><EffectiveDateTime></EffectiveDateTime></FuelMode></Product>`,
+		cuerpo := fmt.Sprintf(`<Product ProductNo="%d"><FuelMode ModeNo="1"><PriceNew>%s</PriceNew></FuelMode></Product>`,
 			p, strconv.FormatFloat(precios[p], 'f', -1, 64))
-		if err := c.orden("ChangeFuelPrice", cuerpo); err != nil {
+		if err := c.ordenEspera("ChangeFuelPrice", cuerpo, 20*time.Second); err != nil {
 			return err
 		}
 	}
