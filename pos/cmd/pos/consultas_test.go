@@ -106,3 +106,28 @@ func TestCarasSinFusionDa503(t *testing.T) {
 		t.Errorf("sin Fusion: %d", c)
 	}
 }
+
+func TestLecturasDelPanelPermisosYSinFusion(t *testing.T) {
+	e := nuevoEntorno(t)
+	g := e.gerente()
+	_, tokOp := e.usuario(g, "Pedro", "OPERARIO", "2468", e.pista)
+	for _, ruta := range []string{"/v1/totales", "/v1/sync", "/v1/configuracion"} {
+		if c, _, _ := e.llamar("GET", ruta, e.pista, "", nil); c != 401 {
+			t.Errorf("%s sin sesión: %d", ruta, c)
+		}
+		if c, _, _ := e.llamar("GET", ruta, e.pista, tokOp, nil); c != 403 {
+			t.Errorf("%s con operario: %d", ruta, c)
+		}
+	}
+	if c, _, _ := e.llamar("GET", "/v1/totales", e.panel, g, nil); c != 503 {
+		t.Errorf("totales sin Fusion debía dar 503: %d", c)
+	}
+	c, m, _ := e.llamar("GET", "/v1/sync", e.panel, g, nil)
+	if c != 200 || m["activo"] != false {
+		t.Errorf("sync autónomo: %d %v", c, m)
+	}
+	c, m, _ = e.llamar("GET", "/v1/configuracion", e.panel, g, nil)
+	if c != 200 || m["fusion_conectado"] != false || m["modo_bos"] != false {
+		t.Errorf("configuración: %d %v", c, m)
+	}
+}

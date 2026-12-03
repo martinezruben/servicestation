@@ -596,3 +596,12 @@ func (s *Servicio) Huerfanas(estado string, limite int) ([]*almacen.Huerfana, er
 func (s *Servicio) ResolverHuerfana(id int64, motivo, nota, por string) error {
 	return s.alm.ResolverHuerfana(id, motivo, nota, por)
 }
+
+// Totales lee los totalizadores de todas las mangueras del Fusion. Sin Fusion devuelve ErrFCCDesconectado.
+func (s *Servicio) Totales() ([]fcc.Totalizador, error) {
+	c, err := s.cliente()
+	if err != nil {
+		return nil, err
+	}
+	return c.Totales()
+}

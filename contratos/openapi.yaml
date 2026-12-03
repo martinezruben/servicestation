@@ -134,6 +134,26 @@ paths:
         conecta a `/v1/eventos?ticket=...`; el ticket se gasta al usarse. Las terminales siguen usando cabeceras.
       security: [{sesion: []}]
       responses: {'200': {description: "{ticket, vence_en_s}"}}
+  /v1/totales:
+    get:
+      summary: "Totalizadores de todas las mangueras (lectura del Fusion)"
+      description: "Permiso reportes.turno. 503 si el POS no tiene conexión con el Fusion."
+      security: [{sesion: []}]
+      responses: {'200': {description: "{leido, totales:[{cara, manguera, volumen, monto}]}"}, '403': {description: "Sin permiso"}, '503': {description: "Fusion sin conexión"}}
+  /v1/sync:
+    get:
+      summary: "Estado de la sincronización con el host maestro"
+      description: |
+        Permiso reportes.turno. `activo:false` si el POS es autónomo (sin -host-url). Con host: nombre del host (nunca la clave),
+        último OK e intento, fallos seguidos, último error, turnos y reportes de precio pendientes de confirmar.
+      security: [{sesion: []}]
+      responses: {'200': {description: "Estado"}, '403': {description: "Sin permiso"}}
+  /v1/configuracion:
+    get:
+      summary: "Configuración que el POS lee del Fusion (solo lectura)"
+      description: "Permiso config.editar. Caras, mangueras (por cara), productos y precios, conexión y modo BOS. El Fusion es la fuente de verdad."
+      security: [{sesion: []}]
+      responses: {'200': {description: "Configuración"}, '403': {description: "Sin permiso"}}
   /v1/ventas:
     get:
       summary: "Ventas recientes, la más nueva primero"

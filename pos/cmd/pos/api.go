@@ -13,6 +13,7 @@ import (
 	"estacion/pos/internal/almacen"
 	"estacion/pos/internal/reporte"
 	"estacion/pos/internal/servicio"
+	"estacion/pos/internal/sincronizacion"
 	"estacion/pos/internal/venta"
 )
 
@@ -83,6 +84,8 @@ type api struct {
 	svc *servicio.Servicio
 	acc *acceso.Servicio
 	tk  *ticketsWS
+	// sync da el estado de la sincronización con el host; nil si el POS es autónomo
+	sync func() sincronizacion.Estado
 }
 
 type manejador func(http.ResponseWriter, *http.Request, *acceso.Sesion)
@@ -156,8 +159,16 @@ func ventaVisible(ses *acceso.Sesion, v *almacen.Venta) bool {
 	return ses.Tiene(acceso.VentaVerTodas) || v.Operador == ses.Usuario.ID
 }
 
-func nuevaAPI(svc *servicio.Servicio, acc *acceso.Servicio) http.Handler {
-	a := &api{svc, acc, &ticketsWS{}}
+// opcionAPI ajusta la API según cómo se arrancó el POS (p. ej. con sincronización al host).
+type opcionAPI func(*api)
+
+func conSync(f func() sincronizacion.Estado) opcionAPI { return func(a *api) { a.sync = f } }
+
+func nuevaAPI(svc *servicio.Servicio, acc *acceso.Servicio, opts ...opcionAPI) http.Handler {
+	a := &api{svc: svc, acc: acc, tk: &ticketsWS{}}
+	for _, o := range opts {
+		o(a)
+	}
 	mux := http.NewServeMux()
 	montarPanel(mux)
 
@@ -416,6 +427,48 @@ func nuevaAPI(svc *servicio.Servicio, acc *acceso.Servicio) http.Handler {
 			out[i] = aJSON(v)
 		}
 		responder(w, 200, map[string]any{"ventas": out})
+	}))
+	// --- lecturas de solo lectura para el panel ---
+	mux.HandleFunc("GET /v1/totales", a.protegido(acceso.ReportesTurno, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		ts, err := svc.Totales()
+		if err != nil {
+			fallo(w, err)
+			return
+		}
+		out := make([]map[string]any, len(ts))
+		for i, t := range ts {
+			out[i] = map[string]any{"cara": t.Dispositivo, "manguera": t.Manguera, "volumen": t.Volumen, "monto": t.Monto}
+		}
+		responder(w, 200, map[string]any{"leido": time.Now().UTC(), "totales": out})
+	}))
+	mux.HandleFunc("GET /v1/sync", a.protegido(acceso.ReportesTurno, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		if a.sync == nil {
+			responder(w, 200, sincronizacion.Estado{})
+			return
+		}
+		responder(w, 200, a.sync())
+	}))
+	mux.HandleFunc("GET /v1/configuracion", a.protegido(acceso.ConfigEditar, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		out := map[string]any{"fusion_conectado": svc.Conectado(), "modo_bos": acc.ModoBOS}
+		if cs, err := svc.Caras(); err == nil {
+			out["caras"] = len(cs)
+		}
+		if ts, err := svc.Totales(); err == nil {
+			mang := map[int]int{}
+			for _, t := range ts {
+				mang[t.Dispositivo]++
+			}
+			por := map[int]int{}
+			for _, n := range mang {
+				por[n]++
+			}
+			out["mangueras_por_cara"] = por // {nº de mangueras: cuántas caras}
+			out["mangueras"] = len(ts)
+		}
+		if ps, err := svc.Precios(); err == nil {
+			out["productos"] = ps
+		}
+		responder(w, 200, out)
 	}))
 	mux.HandleFunc("GET /v1/ventas/ultima", a.protegido("", false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
 		vs, err := svc.Listar(almacen.Filtro{Operador: ses.Usuario.ID, Limite: 1}) // la última del propio usuario
