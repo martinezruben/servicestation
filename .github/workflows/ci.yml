@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  pruebas:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: pos/go.mod
+          cache-dependency-path: pos/go.sum
+      - name: Formato (gofmt)
+        run: |
+          malos=$(gofmt -l pos simuladores herramientas)
+          if [ -n "$malos" ]; then echo "Sin formato gofmt:"; echo "$malos"; exit 1; fi
+      - name: Compilar
+        run: make build
+      - name: Pruebas (con -race)
+        run: make test
+
+  contrato:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Validar OpenAPI 3.0
+        run: |
+          pip install --quiet pyyaml openapi-spec-validator
+          python - <<'PY'
+          import yaml
+          from openapi_spec_validator import validate
+          validate(yaml.safe_load(open("contratos/openapi.yaml")))
+          print("openapi.yaml válido")
+          PY
