@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"estacion/pos/internal/acceso"
@@ -299,5 +300,35 @@ func TestModoBOSBloqueaAdministracionDeTerminalesPorAPI(t *testing.T) {
 	_ = ts
 	if code, m, _ := e.llamar("POST", "/v1/terminales", e.panel, g, map[string]string{"nombre": "Nueva", "tipo": "pista"}); code != 403 || m["codigo"] != "GESTIONADO_POR_BOS" {
 		t.Errorf("crear: %d %v", code, m)
+	}
+}
+
+func TestPanelSeSirveConCabecerasDeSeguridad(t *testing.T) {
+	e := nuevoEntorno(t)
+	for _, ruta := range []string{"/panel/", "/panel/panel.js", "/panel/panel.css"} {
+		r, err := http.Get(e.srv.URL + ruta)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Body.Close()
+		if r.StatusCode != 200 {
+			t.Errorf("%s: %d", ruta, r.StatusCode)
+		}
+		if csp := r.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'self'") || !strings.Contains(csp, "frame-ancestors 'none'") {
+			t.Errorf("%s sin CSP estricta: %q", ruta, csp)
+		}
+	}
+	// la raíz lleva al panel y el panel no abre la API sin sesión
+	cl := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	r, err := cl.Get(e.srv.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Body.Close()
+	if r.StatusCode != 302 || r.Header.Get("Location") != "/panel/" {
+		t.Errorf("raíz: %d %q", r.StatusCode, r.Header.Get("Location"))
+	}
+	if code, _, _ := e.llamar("GET", "/v1/caras", "", "", nil); code != 401 {
+		t.Errorf("API sin sesión: %d", code)
 	}
 }
