@@ -1,9 +1,14 @@
 openapi: 3.0.3
 info: {title: POS de estación – API de terminales y panel, version: 0.1.0}
 paths:
+  /v1/estado:
+    get:
+      summary: "Estado del POS (público, sin sesión)"
+      description: "Sirve para saber si el POS responde y si tiene conexión con el Fusion. Sin Fusion no se crean ventas."
+      responses: {'200': {description: "{fusion_conectado: bool}"}}
   /v1/sesion:
     post:
-      summary: Abrir sesión con PIN (4 a 6 dígitos) desde una terminal registrada
+      summary: "Abrir sesión con PIN (4 a 6 dígitos) desde una terminal registrada"
       description: |
         Requiere la cabecera X-Terminal-Key (clave de la terminal). Una terminal tiene una sola sesión;
         un login nuevo cierra la anterior. 5 PIN errados seguidos bloquean la terminal (1, 2, 4, 8, 15 min).
@@ -18,19 +23,19 @@ paths:
               properties: {pin: {type: string, pattern: '^[0-9]{4,6}$'}}
       responses:
         '201': {description: 'Sesión abierta: token, usuario, perfil, permisos y pin_temporal'}
-        '401': {description: PIN incorrecto o terminal no registrada}
-        '429': {description: Terminal bloqueada (cabecera Retry-After)}
+        '401': {description: "PIN incorrecto o terminal no registrada"}
+        '429': {description: "Terminal bloqueada (cabecera Retry-After)"}
     get:
-      summary: Sesión actual (usuario, perfil, permisos)
+      summary: "Sesión actual (usuario, perfil, permisos)"
       security: [{sesion: []}]
-      responses: {'200': {description: Sesión}, '401': {description: Sesión vencida}}
+      responses: {'200': {description: "Sesión"}, '401': {description: "Sesión vencida"}}
     delete:
-      summary: Cerrar sesión
+      summary: "Cerrar sesión"
       security: [{sesion: []}]
-      responses: {'204': {description: Cerrada}}
+      responses: {'204': {description: "Cerrada"}}
   /v1/sesion/pin:
     post:
-      summary: Cambiar el propio PIN (obligatorio si pin_temporal=true)
+      summary: "Cambiar el propio PIN (obligatorio si pin_temporal=true)"
       security: [{sesion: []}]
       requestBody:
         content:
@@ -39,14 +44,14 @@ paths:
               type: object
               required: [pin_actual, pin_nuevo]
               properties: {pin_actual: {type: string}, pin_nuevo: {type: string}}
-      responses: {'204': {description: Cambiado; se cierran las demás sesiones del usuario}, '400': {description: PIN débil o formato}, '409': {description: PIN en uso}}
+      responses: {'204': {description: "Cambiado; se cierran las demás sesiones del usuario"}, '400': {description: "PIN débil o formato"}, '409': {description: "PIN en uso"}}
   /v1/usuarios:
     get:
       summary: "Listar usuarios (gerente: todos; asistente: operarios y ella misma)"
       security: [{sesion: []}]
-      responses: {'200': {description: Lista}, '403': {description: Sin permiso}}
+      responses: {'200': {description: "Lista"}, '403': {description: "Sin permiso"}}
     post:
-      summary: Crear usuario (solo gerente). Nace con PIN temporal.
+      summary: "Crear usuario (solo gerente). Nace con PIN temporal."
       security: [{sesion: []}]
       requestBody:
         content:
@@ -58,26 +63,26 @@ paths:
                 nombre: {type: string}
                 perfil: {type: string, enum: [GERENTE, ASISTENTE, OPERARIO]}
                 pin: {type: string}
-      responses: {'201': {description: Creado}, '409': {description: Nombre o PIN en uso}}
+      responses: {'201': {description: "Creado"}, '409': {description: "Nombre o PIN en uso"}}
   /v1/usuarios/{id}:
     patch:
-      summary: Cambiar nombre, perfil o activo (solo gerente; no sobre sí mismo en perfil/activo)
+      summary: "Cambiar nombre, perfil o activo (solo gerente; no sobre sí mismo en perfil/activo)"
       security: [{sesion: []}]
       parameters: [{name: id, in: path, required: true, schema: {type: string}}]
-      responses: {'200': {description: Actualizado; cierra sus sesiones si cambia perfil o se desactiva}}
+      responses: {'200': {description: "Actualizado; cierra sus sesiones si cambia perfil o se desactiva"}}
   /v1/usuarios/{id}/pin:
     post:
-      summary: Reiniciar el PIN de otro usuario (gerente: cualquiera; asistente: solo operarios). Queda temporal.
+      summary: "Reiniciar el PIN de otro usuario (gerente: cualquiera; asistente: solo operarios). Queda temporal."
       security: [{sesion: []}]
       parameters: [{name: id, in: path, required: true, schema: {type: string}}]
-      responses: {'204': {description: Reiniciado}, '403': {description: Sin permiso sobre ese perfil}}
+      responses: {'204': {description: "Reiniciado"}, '403': {description: "Sin permiso sobre ese perfil"}}
   /v1/terminales:
     get:
-      summary: Listar terminales (gerente y asistente)
+      summary: "Listar terminales (gerente y asistente)"
       security: [{sesion: []}]
-      responses: {'200': {description: Lista, sin claves}}
+      responses: {'200': {description: "Lista, sin claves"}}
     post:
-      summary: Registrar terminal (solo gerente). La clave se devuelve una sola vez.
+      summary: "Registrar terminal (solo gerente). La clave se devuelve una sola vez."
       security: [{sesion: []}]
       requestBody:
         content:
@@ -89,19 +94,19 @@ paths:
       responses: {'201': {description: 'terminal y clave'}}
   /v1/terminales/{id}:
     patch:
-      summary: Activar o desactivar una terminal (solo gerente)
+      summary: "Activar o desactivar una terminal (solo gerente)"
       security: [{sesion: []}]
       parameters: [{name: id, in: path, required: true, schema: {type: string}}]
-      responses: {'204': {description: OK}}
+      responses: {'204': {description: "OK"}}
   /v1/terminales/{id}/desbloqueo:
     post:
-      summary: Desbloquear una terminal por PIN errados (gerente y asistente)
+      summary: "Desbloquear una terminal por PIN errados (gerente y asistente)"
       security: [{sesion: []}]
       parameters: [{name: id, in: path, required: true, schema: {type: string}}]
-      responses: {'204': {description: Desbloqueada}}
+      responses: {'204': {description: "Desbloqueada"}}
   /v1/eventos:
     get:
-      summary: Eventos en vivo (WebSocket)
+      summary: "Eventos en vivo (WebSocket)"
       description: |
         Se abre con GET + Upgrade y las mismas cabeceras que el resto (X-Terminal-Key y Authorization).
         Parámetro `desde` = último `seq` recibido; sin él se empieza desde ahora.
@@ -118,10 +123,10 @@ paths:
       parameters:
         - {name: desde, in: query, required: false, schema: {type: integer, format: int64}}
       security: [{sesion: []}]
-      responses: {'101': {description: Cambio a WebSocket}, '401': {description: Sesión inválida}}
+      responses: {'101': {description: "Cambio a WebSocket"}, '401': {description: "Sesión inválida"}}
   /v1/ventas:
     get:
-      summary: Ventas recientes, la más nueva primero
+      summary: "Ventas recientes, la más nueva primero"
       description: |
         Quien no tiene venta.ver_todas solo ve las suyas (el filtro `operador` se ignora).
         Por defecto 20, máximo 100.
@@ -133,7 +138,7 @@ paths:
         - {name: limite, in: query, required: false, schema: {type: integer, maximum: 100}}
       responses: {'200': {description: '{ventas:[Venta]}'}}
     post:
-      summary: Crear y preautorizar una venta (operador y terminal salen de la sesión)
+      summary: "Crear y preautorizar una venta (operador y terminal salen de la sesión)"
       security: [{sesion: []}]
       requestBody:
         required: true
@@ -148,20 +153,25 @@ paths:
                 producto: {type: integer}
                 forma_pago: {type: string, enum: [efectivo, tarjeta, credito, flota]}
                 monto: {type: number}
-      responses: {'201': {description: Venta creada}, '409': {description: Cara ocupada}}
+      responses:
+        '201': {description: "Venta creada y preautorizada (estado AUTORIZADA, o FALLIDA si el Fusion la rechazó). Repetir el mismo request_id devuelve la venta original.", content: {application/json: {schema: {$ref: '#/components/schemas/Venta'}}}}
+        '400': {description: "Forma de pago, monto (>0 y <=100000) o request_id no válidos"}
+        '404': {description: "El request_id ya lo usó otro usuario"}
+        '409': {description: "Cara ocupada"}
+        '503': {description: "Fusion sin conexión: no se crean ventas"}
   /v1/ventas/ultima:
     get:
-      summary: Última venta del usuario de la sesión
+      summary: "Última venta del usuario de la sesión"
       security: [{sesion: []}]
-      responses: {'200': {description: Venta}, '404': {description: Sin ventas}}
+      responses: {'200': {description: "Venta", content: {application/json: {schema: {$ref: '#/components/schemas/Venta'}}}}, '404': {description: "Sin ventas"}}
   /v1/ventas/{id}:
     get:
-      summary: Estado de una venta (el operario solo ve las suyas; asistente y gerente, todas)
+      summary: "Estado de una venta (el operario solo ve las suyas; asistente y gerente, todas)"
       security: [{sesion: []}]
       parameters: [{name: id, in: path, required: true, schema: {type: string}}]
-      responses: {'200': {description: Venta}}
+      responses: {'200': {description: "Venta", content: {application/json: {schema: {$ref: '#/components/schemas/Venta'}}}}, '404': {description: "No existe o es de otro operario"}}
     delete:
-      summary: Cancelar una venta que aún no despachó
+      summary: "Cancelar una venta que aún no despachó"
       description: |
         CREADA se cancela de inmediato. AUTORIZADA pasa a CANCELANDO: la cara sigue retenida hasta que el POS
         confirme que el surtidor volvió a reposo sin transacción (entonces CANCELADA). El Fusion no tiene aún un
@@ -169,24 +179,40 @@ paths:
         su curso normal y se cobra. Repetir la llamada es idempotente. Con la manguera levantada o después: 409.
       security: [{sesion: []}]
       parameters: [{name: id, in: path, required: true, schema: {type: string}}]
-      responses: {'200': {description: Venta (CANCELANDO o CANCELADA)}, '404': {description: No existe o es de otro operario}, '409': {description: Ya no se puede cancelar}}
+      responses: {'200': {description: "Venta (CANCELANDO o CANCELADA)"}, '404': {description: "No existe o es de otro operario"}, '409': {description: "Ya no se puede cancelar"}}
+  /v1/ventas/{id}/cobro:
+    post:
+      summary: "Cobrar una venta COLGADA y liberarla en el Fusion (permiso venta.cobrar)"
+      description: |
+        Hoy cubre efectivo y crédito (cierra la venta). El cobro con terminal bancario y flota llegan en fases 4 y 5.
+        Repetir sobre una venta CERRADA devuelve la venta. Si el Fusion está caído queda COBRANDO y se reintenta al reconectar.
+      security: [{sesion: []}]
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses:
+        '200': {description: "Venta (CERRADA, o COBRANDO si no se pudo liberar en el Fusion)", content: {application/json: {schema: {$ref: '#/components/schemas/Venta'}}}}
+        '404': {description: "No existe o es de otro operario"}
+        '409': {description: "La venta no está en un estado cobrable"}
+        '503': {description: "Fusion sin conexión"}
   /v1/ventas/{id}/reimpresion:
     post:
-      summary: Reimprimir, enviar por correo o generar QR
+      summary: "PENDIENTE (no implementado, hoy responde 404): reimprimir, enviar por correo o generar QR"
+      description: "Reservado por el diseño (sección 5). Requiere la impresora y el e-CF; los permisos ya existen (venta.reimprimir)."
+      x-implementado: false
+      security: [{sesion: []}]
       parameters: [{name: id, in: path, required: true, schema: {type: string}}]
-      responses: {'200': {description: OK}}
+      responses: {'200': {description: "OK"}}
   /v1/caras:
     get:
-      summary: Surtidores con su estado y si se puede vender ahora
+      summary: "Surtidores con su estado y si se puede vender ahora"
       description: |
         `estado` en vocabulario FDC. `ocupada` = el POS tiene una venta activa en la cara.
         `disponible` = no ocupada y el surtidor está FDC_READY o FDC_CALLING.
         Sin Fusion conectado responde 503.
       security: [{sesion: []}]
-      responses: {'200': {description: '{caras:[{cara, estado, ocupada, disponible}]}'}, '503': {description: Fusion sin conexión}}
+      responses: {'200': {description: '{caras:[{cara, estado, ocupada, disponible}]}'}, '503': {description: "Fusion sin conexión"}}
   /v1/precios:
     get:
-      summary: Precios de lista del POS
+      summary: "Precios de lista del POS"
       description: |
         Lista informativa del POS por producto. NO se envía al Fusion todavía (ChangeFuelPrice sin verificar):
         el surtidor cobra el precio del Fusion, y cada venta guarda el precio real que éste informó.
@@ -194,8 +220,8 @@ paths:
       responses: {'200': {description: '{precios:[{producto, nombre, precio, actualizado, por}]}'}}
   /v1/precios/{producto}:
     put:
-      summary: Fijar el precio de lista de un producto (permiso precios.cambiar)
-      description: Publica el evento `precios.actualizados` con la lista completa.
+      summary: "Fijar el precio de lista de un producto (permiso precios.cambiar)"
+      description: "Publica el evento `precios.actualizados` con la lista completa."
       security: [{sesion: []}]
       parameters: [{name: producto, in: path, required: true, schema: {type: integer}}]
       requestBody:
@@ -205,11 +231,25 @@ paths:
             schema:
               type: object
               required: [nombre, precio]
-              properties: {nombre: {type: string}, precio: {type: number, exclusiveMinimum: 0}}
-      responses: {'204': {description: Guardado}, '400': {description: Producto, nombre o precio no válidos}, '403': {description: Sin permiso}}
+              properties: {nombre: {type: string}, precio: {type: number, minimum: 0, exclusiveMinimum: true}}
+      responses: {'204': {description: "Guardado"}, '400': {description: "Producto, nombre o precio no válidos"}, '403': {description: "Sin permiso"}}
 components:
+  schemas:
+    Venta:
+      type: object
+      properties:
+        id: {type: string}
+        cara: {type: integer}
+        estado: {type: string, enum: [CREADA, AUTORIZANDO, AUTORIZADA, CANCELANDO, CANCELADA, FALLIDA, ABIERTA, DESPACHANDO, COLGADA, COBRANDO, CERRADA]}
+        forma_pago: {type: string, enum: [efectivo, tarjeta, credito, flota]}
+        monto: {type: number, description: "Monto despachado (0 hasta que termine)"}
+        volumen: {type: number}
+        precio: {type: number, description: "Precio real que informó el Fusion"}
+        lectura_inicial: {type: number, description: "Totalizador de volumen de la manguera antes de autorizar"}
+        lectura_final: {type: number}
+        anomalia: {type: string, description: "Presente si la lectura final-inicial no coincide con el volumen vendido (tolerancia 0.01) o el Fusion perdió la transacción"}
   securitySchemes:
     sesion:
       type: http
       scheme: bearer
-      description: Token de POST /v1/sesion. Además, toda petición lleva la cabecera X-Terminal-Key de la terminal donde se abrió.
+      description: "Token de POST /v1/sesion. Además, toda petición lleva la cabecera X-Terminal-Key de la terminal donde se abrió."
