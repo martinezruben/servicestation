@@ -45,8 +45,9 @@ type mensaje struct {
 		Prices []struct {
 			ProductNo string `xml:"ProductNo,attr"`
 			Modes     []struct {
-				ModeNo   string `xml:"ModeNo,attr"`
-				PriceNew string `xml:"PriceNew"`
+				ModeNo   string  `xml:"ModeNo,attr"`
+				PriceNew string  `xml:"PriceNew"`
+				Efectiva *string `xml:"EffectiveDateTime"` // nil = ausente
 			} `xml:"FuelMode"`
 		} `xml:"Product"`
 	} `xml:"POSdata"`
@@ -305,7 +306,17 @@ func (f *fcc) manejar(s *sesion, m *mensaje) {
 		}
 		f.mu.Unlock()
 		s.enviar(resp(m, "Success", b.String()))
-	case "ChangeFuelPrice": // IFSF §14.12. Todo o nada dentro de una misma petición. EffectiveDateTime se ignora (aplica de inmediato).
+	case "ChangeFuelPrice": // IFSF §14.12. Todo o nada dentro de una misma petición. Aplica de inmediato.
+		// Comportamiento del Fusion real (sonda v8): la etiqueta EffectiveDateTime VACÍA es ValidationError (sin cuerpo);
+		// ausente es válida. Una fecha se acepta pero se ignora.
+		for _, p := range m.POS.Prices {
+			for _, md := range p.Modes {
+				if md.Efectiva != nil && strings.TrimSpace(*md.Efectiva) == "" {
+					s.enviar(resp(m, "ValidationError", ""))
+					return
+				}
+			}
+		}
 		nuevos := map[int]float64{}
 		codigo := "ERRCD_OK"
 		n := 0
@@ -331,11 +342,19 @@ func (f *fcc) manejar(s *sesion, m *mensaje) {
 			codigo = "ERRCD_BADVAL"
 		}
 		if codigo == "ERRCD_OK" {
+			var avisos []string
 			f.mu.Lock()
 			for k, v := range nuevos {
+				antes := f.precios[k]
 				f.precios[k] = v
+				avisos = append(avisos, fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8" ?>`+"\n"+`<FDCMessage MessageType="FuelPriceChange" ApplicationSender="%s" WorkstationID="%s" MessageID="%d"><FDCdata><FDCTimeStamp>%s</FDCTimeStamp><Product ProductNo="%d"><FuelMode ModeNo="1"><NewPrice>%g</NewPrice><OldPrice>%g</OldPrice><EffectiveDateTime>%s</EffectiveDateTime></FuelMode></Product><ErrorCode>ERRCD_OK</ErrorCode></FDCdata></FDCMessage>`, m.App, m.WS, sigMsgID(), ts(), k, v, antes, ts()))
 			}
 			f.mu.Unlock()
+			defer func() {
+				for _, a := range avisos { // el Fusion real avisa después de responder
+					s.enviar(a)
+				}
+			}()
 		}
 		s.enviar(resp(m, "Success", "        <ErrorCode>"+codigo+"</ErrorCode>\n"))
 	case "GetModeTable":

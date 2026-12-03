@@ -24,7 +24,7 @@ import (
 
 var logf *os.File
 var respuestas = make(chan string, 64)
-var version = "sonda v8"
+var version = "sonda v9"
 
 func log(format string, a ...any) {
 	line := fmt.Sprintf("%s ", time.Now().Format("15:04:05.000")) + fmt.Sprintf(format, a...)
@@ -131,9 +131,40 @@ func fdcLogOn(app, ws, id, ver string, xsd bool) string {
 		app, ws, id, attrs, time.Now().Format("2006-01-02T15:04:05"), ver)
 }
 
-// pruebaPrecio prueba formas de ChangeFuelPrice, que NO están verificadas. Los precios se leen con
-// GetDSPConfiguration (GetFuelPrices no existe en el Fusion). Con XSD estricto, una forma equivocada responde
-// FormatError sin efecto. Se prueba cada variante hasta que una cambie el precio; entonces se restaura.
+// esperarRespuesta espera la respuesta con ese RequestID (descarta las demás: FDC_Ready, FuelPriceChange...).
+// El Fusion tarda ~7 s en contestar ChangeFuelPrice, por eso la espera es larga.
+func esperarRespuesta(id string, espera time.Duration) string {
+	fin := time.After(espera)
+	for {
+		select {
+		case r := <-respuestas:
+			if strings.Contains(r, `RequestID="`+id+`"`) {
+				return r
+			}
+		case <-fin:
+			return ""
+		}
+	}
+}
+
+// precioActual extrae el precio de un producto (modo 1) de una respuesta GetDSPConfiguration; "" si no está.
+func precioActual(r, prod string) string {
+	i := strings.Index(r, `<Product ProductNo="`+prod+`"`)
+	if i < 0 {
+		return ""
+	}
+	r = r[i:]
+	j := strings.Index(r, `<FuelPrice ModeNo="1">`)
+	if j < 0 {
+		return ""
+	}
+	r = r[j+len(`<FuelPrice ModeNo="1">`):]
+	return r[:strings.Index(r, "<")]
+}
+
+// pruebaPrecio prueba formas de ChangeFuelPrice del estándar IFSF (Part 3-27 §14.12). Resultado de la sonda v9 en el
+// laboratorio: SIN etiqueta EffectiveDateTime responde Success y cambia el precio (tarda ~7 s); con la etiqueta vacía
+// responde ValidationError. Los precios se leen con GetDSPConfiguration. Siempre intenta dejar el precio original.
 // "escribir"/"restaurar": "prod=precio". No se llama sin -escribir-precio.
 func pruebaPrecio(c net.Conn, app, ws, escribir, restaurar string) {
 	kv := strings.SplitN(strings.TrimSpace(escribir), "=", 2)
@@ -142,66 +173,54 @@ func pruebaPrecio(c net.Conn, app, ws, escribir, restaurar string) {
 		return
 	}
 	prod, nuevo := kv[0], kv[1]
-	restPrecio := ""
-	if r := strings.SplitN(strings.TrimSpace(restaurar), "=", 2); len(r) == 2 && r[0] == prod {
-		restPrecio = r[1]
-	}
-	if restPrecio == "" {
+	rest := strings.SplitN(strings.TrimSpace(restaurar), "=", 2)
+	if len(rest) != 2 || rest[0] != prod {
 		log("ABORTO: falta -restaurar %s=<precio actual>; no se escribe sin poder restaurar", prod)
 		return
 	}
-	variantes := func(precio string) []struct{ nombre, tipo, cuerpo string } {
-
-		spec := func(efectiva string) string {
-			return fmt.Sprintf(`<Product ProductNo="%s"><FuelMode ModeNo="1"><PriceNew>%s</PriceNew>%s</FuelMode></Product>`, prod, precio, efectiva)
-		}
-		// Formas según IFSF Part 3-27 §14.12 (ChangeFuelPrice: Product/FuelMode/PriceNew + EffectiveDateTime).
-		// Las 5 formas anteriores (FuelPrices/Price, DSP/Product/FuelPrice...) dieron ValidationError/FormatError en el laboratorio.
-		return []struct{ nombre, tipo, cuerpo string }{
-			{"F1 IFSF, EffectiveDateTime vacío", "ChangeFuelPrice", spec(`<EffectiveDateTime></EffectiveDateTime>`)},
-			{"F2 IFSF, sin EffectiveDateTime", "ChangeFuelPrice", spec(``)},
-			{"F3 IFSF, EffectiveDateTime ahora", "ChangeFuelPrice", spec(`<EffectiveDateTime>` + time.Now().Format("2006-01-02T15:04:05") + `</EffectiveDateTime>`)},
-		}
-	}
 	n := 0
-	paso := func(tipo, cu string) {
+	enviar := func(tipo, cuerpo string, espera time.Duration) string {
 		n++
-		log(">> %s (ESCRITURA DE LABORATORIO)", tipo)
-		fdcEnviar(c, fdcSolicitud(tipo, app, ws, fmt.Sprintf("P%04d", n), cu))
-		time.Sleep(1500 * time.Millisecond)
-	}
-	leer := func() string {
-		for len(respuestas) > 0 {
-			<-respuestas
+		id := fmt.Sprintf("P%04d", n)
+		log(">> %s %s (ESCRITURA DE LABORATORIO)", tipo, id)
+		fdcEnviar(c, fdcSolicitud(tipo, app, ws, id, cuerpo))
+		r := esperarRespuesta(id, espera)
+		if r == "" {
+			log("   sin respuesta a %s en %v", id, espera)
 		}
-		paso("GetDSPConfiguration", "")
-		select {
-		case r := <-respuestas:
-			return r
-		case <-time.After(2 * time.Second):
-			return ""
+		return r
+	}
+	leer := func() string { return precioActual(enviar("GetDSPConfiguration", "", 5*time.Second), prod) }
+	cambiar := func(precio, efectiva string) string {
+		return enviar("ChangeFuelPrice", fmt.Sprintf(`<Product ProductNo="%s"><FuelMode ModeNo="1"><PriceNew>%s</PriceNew>%s</FuelMode></Product>`, prod, precio, efectiva), 20*time.Second)
+	}
+	original := leer()
+	log("precio original del producto %s: %q", prod, original)
+	if original == "" {
+		log("ABORTO: no se pudo leer el precio original")
+		return
+	}
+	formas := []struct{ nombre, efectiva string }{
+		{"IFSF sin EffectiveDateTime", ``},
+		{"IFSF con EffectiveDateTime ahora", `<EffectiveDateTime>` + time.Now().Format("2006-01-02T15:04:05") + `</EffectiveDateTime>`},
+	}
+	for _, f := range formas {
+		log("--- forma: %s ---", f.nombre)
+		r := cambiar(nuevo, f.efectiva)
+		log("   respuesta: %s", strings.Join(strings.Fields(r), " "))
+		actual := leer()
+		log("   precio leído tras el cambio: %q", actual)
+		if actual == nuevo && nuevo != original {
+			log("RESULTADO: la forma %q CAMBIÓ el precio del producto %s de %s a %s", f.nombre, prod, original, nuevo)
 		}
-	}
-	tiene := func(r, precio string) bool {
-		return strings.Contains(r, fmt.Sprintf(`<Product ProductNo="%s"`, prod)) && strings.Contains(r, ">"+precio+"</FuelPrice>")
-	}
-	leer()
-	for i, v := range variantes(nuevo) {
-		log("--- variante %s ---", v.nombre)
-		paso(v.tipo, v.cuerpo)
-		if tiene(leer(), nuevo) {
-			log("RESULTADO: la variante %s CAMBIÓ el precio del producto %s a %s", v.nombre, prod, nuevo)
-			r := variantes(restPrecio)[i]
-			paso(r.tipo, r.cuerpo)
-			if tiene(leer(), restPrecio) {
-				log("restaurado a %s", restPrecio)
-			} else {
-				log("AVISO: no se pudo confirmar la restauración; revisar el precio del producto %s", prod)
-			}
+		if actual != original && actual != "" {
+			// restaurar al valor pedido en -restaurar (normalmente igual al original)
+			cambiar(rest[1], f.efectiva)
+			log("   precio tras restaurar: %q (pedido: %s)", leer(), rest[1])
 			return
 		}
 	}
-	log("RESULTADO: ninguna variante cambió el precio; el formato de escritura sigue sin conocerse")
+	log("RESULTADO: ninguna forma cambió el precio")
 }
 
 func fdc(host string, puerto int, app, ws string, escuchar int, ifver, escribir, restaurar string) {

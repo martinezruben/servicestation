@@ -208,7 +208,7 @@ func TestCambioDePrecioTodoONada(t *testing.T) {
 	if got := precioDe(t, c, 3); got != "5" {
 		t.Fatalf("precio inicial %s", got)
 	}
-	c.enviar(req("ChangeFuelPrice", "POS1", "2", `<Product ProductNo="3"><FuelMode ModeNo="1"><PriceNew>295.5</PriceNew><EffectiveDateTime></EffectiveDateTime></FuelMode></Product><Product ProductNo="6"><FuelMode ModeNo="1"><PriceNew>280.25</PriceNew><EffectiveDateTime></EffectiveDateTime></FuelMode></Product>`))
+	c.enviar(req("ChangeFuelPrice", "POS1", "2", `<Product ProductNo="3"><FuelMode ModeNo="1"><PriceNew>295.5</PriceNew></FuelMode></Product><Product ProductNo="6"><FuelMode ModeNo="1"><PriceNew>280.25</PriceNew></FuelMode></Product>`))
 	if r := c.hasta("ChangeFuelPrice"); !strings.Contains(r, "ERRCD_OK") {
 		t.Fatalf("cambiar: %s", r)
 	}
@@ -244,5 +244,26 @@ func TestLaVentaUsaElPrecioVigenteDelProducto(t *testing.T) {
 		if !strings.Contains(trx, s) {
 			t.Fatalf("falta %s en %s", s, trx)
 		}
+	}
+}
+
+func TestEffectiveDateTimeVacioEsValidationError(t *testing.T) {
+	f := nuevo("FDC_READY", 5, 10*time.Millisecond, 10*time.Millisecond)
+	c := conectar(t, f)
+	logon(c, "POS1")
+	c.enviar(req("ChangeFuelPrice", "POS1", "9", `<Product ProductNo="3"><FuelMode ModeNo="1"><PriceNew>7</PriceNew><EffectiveDateTime></EffectiveDateTime></FuelMode></Product>`))
+	if r := c.hasta("ChangeFuelPrice"); !strings.Contains(r, `OverallResult="ValidationError"`) {
+		t.Fatalf("esperaba ValidationError: %s", r)
+	}
+	if precioDe(t, c, 3) != "5" {
+		t.Fatal("el precio no debía cambiar")
+	}
+	// ausente: válido, y el Fusion avisa con FuelPriceChange
+	c.enviar(req("ChangeFuelPrice", "POS1", "10", `<Product ProductNo="3"><FuelMode ModeNo="1"><PriceNew>7</PriceNew></FuelMode></Product>`))
+	if r := c.hasta("ChangeFuelPrice"); !strings.Contains(r, "ERRCD_OK") {
+		t.Fatalf("cambiar: %s", r)
+	}
+	if r := c.hasta("FuelPriceChange"); !strings.Contains(r, "<OldPrice>5</OldPrice>") || !strings.Contains(r, "<NewPrice>7</NewPrice>") {
+		t.Fatalf("aviso: %s", r)
 	}
 }
