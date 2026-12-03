@@ -5,12 +5,15 @@ package fdc
 import (
 	"encoding/binary"
 	"encoding/xml"
+	"errors"
 	"estacion/pos/internal/fcc"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -401,36 +404,58 @@ func (c *Cliente) CambiarPrecios(precios map[int]float64) error {
 	return c.orden("ChangeFuelPrice", b.String())
 }
 
-type xmlPrecios struct {
-	P []struct {
-		ProductNo string `xml:"ProductNo,attr"`
-		UnitPrice string `xml:"UnitPrice,attr"`
-	} `xml:"FDCdata>FuelPrices>Price"`
+type xmlDSP struct {
+	DSP []struct {
+		ID string `xml:"DeviceID,attr"`
+		P  []struct {
+			ProductNo string `xml:"ProductNo,attr"`
+			Precios   []struct {
+				Modo string `xml:"ModeNo,attr"`
+				V    string `xml:",chardata"`
+			} `xml:"FuelPrice"`
+		} `xml:"Product"`
+	} `xml:"FDCdata>DeviceClass"`
 }
 
-// Precios lee el precio vigente por producto (GetFuelPrices, SIN VERIFICAR).
+// ErrPreciosDistintos: el mismo producto tiene precios diferentes entre surtidores; no se puede dar un precio único.
+var ErrPreciosDistintos = errors.New("el Fusion tiene precios distintos para el mismo producto")
+
+// Precios lee el precio vigente por producto con GetDSPConfiguration (VERIFICADO en el Fusion real, 3 dic 2026:
+// GetFuelPrices no existe y responde FormatError). El precio vive en cada DSP (surtidor) y por modo de precio;
+// se usa el modo 1 (el único del laboratorio). Si un producto difiere entre surtidores devuelve ErrPreciosDistintos.
 func (c *Cliente) Precios() (map[int]float64, error) {
-	r, err := c.Peticion("GetFuelPrices", ``, 5*time.Second)
+	r, err := c.Peticion("GetDSPConfiguration", ``, 5*time.Second)
 	if err != nil {
 		return nil, err
 	}
 	if r.Resultado != "Success" {
 		return nil, &ErrFCC{r.Resultado}
 	}
-	for _, k := range r.Codigos {
-		if k != "ERRCD_OK" {
-			return nil, &ErrFCC{k}
-		}
-	}
-	var t xmlPrecios
+	var t xmlDSP
 	if err := xml.Unmarshal([]byte(strings.TrimPrefix(r.XML, `<?xml version="1.0" encoding="UTF-8" ?>`)), &t); err != nil {
 		return nil, err
 	}
 	out := map[int]float64{}
-	for _, p := range t.P {
-		var v float64
-		fmt.Sscanf(p.UnitPrice, "%f", &v)
-		out[atoiS(p.ProductNo)] = v
+	for _, d := range t.DSP {
+		for _, p := range d.P {
+			for _, pr := range p.Precios {
+				if strings.TrimSpace(pr.Modo) != "1" {
+					continue
+				}
+				v, err := strconv.ParseFloat(strings.TrimSpace(pr.V), 64)
+				if err != nil {
+					return nil, fmt.Errorf("precio ilegible %q: %w", pr.V, err)
+				}
+				prod := atoiS(p.ProductNo)
+				if ant, ok := out[prod]; ok && math.Abs(ant-v) > 1e-9 {
+					return nil, fmt.Errorf("%w: producto %d", ErrPreciosDistintos, prod)
+				}
+				out[prod] = v
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil, errors.New("GetDSPConfiguration sin precios")
 	}
 	return out, nil
 }

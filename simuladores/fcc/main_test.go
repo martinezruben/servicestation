@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -181,29 +182,37 @@ func TestLogOnConcurrenteConDifusion(t *testing.T) {
 
 func precioDe(t *testing.T, c *cli, prod int) string {
 	t.Helper()
-	c.enviar(req("GetFuelPrices", "POS1", "p", ""))
-	r := c.hasta("GetFuelPrices")
-	marca := fmt.Sprintf(`ProductNo="%d" UnitPrice="`, prod)
-	i := strings.Index(r, marca)
-	if i < 0 {
+	c.enviar(req("GetDSPConfiguration", "POS1", "p", ""))
+	r := c.hasta("GetDSPConfiguration")
+	m := regexp.MustCompile(fmt.Sprintf(`ProductNo="%d"[^>]*>\s*<FuelPrice ModeNo="1">([^<]+)</FuelPrice>`, prod)).FindStringSubmatch(r)
+	if m == nil {
 		t.Fatalf("producto %d no está: %s", prod, r)
 	}
-	r = r[i+len(marca):]
-	return r[:strings.Index(r, `"`)]
+	return m[1]
+}
+
+func TestGetFuelPricesNoExisteComoEnElFusionReal(t *testing.T) {
+	f := nuevo("FDC_READY", 5, 10*time.Millisecond, 10*time.Millisecond)
+	c := conectar(t, f)
+	logon(c, "POS1")
+	c.enviar(req("GetFuelPrices", "POS1", "p", ""))
+	if r := c.hasta("GetFuelPrices"); !strings.Contains(r, `OverallResult="FormatError"`) {
+		t.Fatalf("esperaba FormatError: %s", r)
+	}
 }
 
 func TestCambioDePrecioTodoONada(t *testing.T) {
 	f := nuevo("FDC_READY", 5, 10*time.Millisecond, 10*time.Millisecond)
 	c := conectar(t, f)
 	logon(c, "POS1")
-	if got := precioDe(t, c, 3); got != "5.000" {
+	if got := precioDe(t, c, 3); got != "5" {
 		t.Fatalf("precio inicial %s", got)
 	}
-	c.enviar(req("ChangeFuelPrice", "POS1", "2", `<FuelPrices><Price ProductNo="3" UnitPrice="295.500"/><Price ProductNo="6" UnitPrice="280.250"/></FuelPrices>`))
+	c.enviar(req("ChangeFuelPrice", "POS1", "2", `<FuelPrices><Price ProductNo="3" UnitPrice="295.5"/><Price ProductNo="6" UnitPrice="280.25"/></FuelPrices>`))
 	if r := c.hasta("ChangeFuelPrice"); !strings.Contains(r, "ERRCD_OK") {
 		t.Fatalf("cambiar: %s", r)
 	}
-	if precioDe(t, c, 3) != "295.500" || precioDe(t, c, 6) != "280.250" || precioDe(t, c, 8) != "5.000" {
+	if precioDe(t, c, 3) != "295.5" || precioDe(t, c, 6) != "280.25" || precioDe(t, c, 8) != "5" {
 		t.Fatal("precios mal aplicados")
 	}
 	// un producto desconocido o un valor inválido rechaza TODO: no se aplica la parte buena
@@ -216,7 +225,7 @@ func TestCambioDePrecioTodoONada(t *testing.T) {
 		if r := c.hasta("ChangeFuelPrice"); strings.Contains(r, "ERRCD_OK") {
 			t.Fatalf("debía rechazar %q: %s", malo, r)
 		}
-		if precioDe(t, c, 3) != "295.500" {
+		if precioDe(t, c, 3) != "295.5" {
 			t.Fatalf("se aplicó parte de un cambio rechazado (%q)", malo)
 		}
 	}
