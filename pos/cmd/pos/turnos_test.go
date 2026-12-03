@@ -39,7 +39,7 @@ func TestCierreDeTurnoCuadraEfectivo(t *testing.T) {
 	e.ventaCobrada("v2", idA, 2, "tarjeta", 300)
 	e.ventaCobrada("v3", idA, 3, "efectivo", 250.50)
 	e.ventaCobrada("w1", idB, 4, "efectivo", 999) // de otro operador: no cuenta
-	e.ventaAutorizada("v4", idA, 5)                // sin terminar: bloquea el cierre
+	e.ventaAutorizada("v4", idA, 5)               // sin terminar: bloquea el cierre
 
 	c, m, _ := e.llamar("GET", "/v1/turnos/actual", e.pista, tokA, nil)
 	if c != 200 || m["efectivo_esperado"] != 750.5 || m["ventas"] != 3.0 || m["total"] != 1050.5 {
