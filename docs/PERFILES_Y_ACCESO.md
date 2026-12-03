@@ -13,7 +13,8 @@
 | Crear / editar / desactivar usuarios | no | no | sí |
 | Ver terminales y desbloquearlas | no | sí | sí |
 | Registrar / desactivar terminales | no | no | sí |
-| Reporte de turno | no | sí | sí |
+| Abrir su turno (con sus surtidores) y cerrarlo | sí | sí | sí |
+| Reporte de turnos de todos | no | sí | sí |
 | Reportes completos, precios, configuración | no | no | sí |
 
 La tabla vive en `pos/internal/acceso/permisos.go`. Un perfil nuevo es una entrada ahí; no requiere migración.

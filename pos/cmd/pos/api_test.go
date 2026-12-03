@@ -174,8 +174,11 @@ func TestPerfilesEnLaAPI(t *testing.T) {
 		t.Errorf("asistente POST terminales: %d", c)
 	}
 	// operario y asistente llegan hasta el Fusion (que está caído en el test): 503, no 401/403
-	for _, tok := range []struct{ clave, t string }{{e.pista, op}, {e.caja, as}} {
-		c, _, _ := e.llamar("POST", "/v1/ventas", tok.clave, tok.t, map[string]any{"request_id": "r1", "cara": 1, "producto": 3, "forma_pago": "efectivo", "monto": 500})
+	for i, tok := range []struct{ clave, t string }{{e.pista, op}, {e.caja, as}} {
+		if c, m, _ := e.llamar("POST", "/v1/turnos", tok.clave, tok.t, map[string]any{"caras": []int{i + 1}}); c != 201 {
+			t.Fatalf("abrir turno: %d %v", c, m)
+		}
+		c, _, _ := e.llamar("POST", "/v1/ventas", tok.clave, tok.t, map[string]any{"request_id": "r1", "cara": i + 1, "producto": 3, "forma_pago": "efectivo", "monto": 500})
 		if c != 503 {
 			t.Errorf("crear venta con Fusion caído debe dar 503: %d", c)
 		}
