@@ -39,7 +39,7 @@ Dueño: Ruben (Santo Domingo). Idioma de trabajo: **español**. Respuestas corta
 - Acceso: PIN 4–6 dígitos único entre activos (HMAC), clave de terminal en `X-Terminal-Key`, una sesión por terminal, bloqueo por terminal tras 5 fallos, PIN temporal obligatorio de cambiar. Perfiles: Gerente, Asistente, Operario. Operador y terminal salen de la sesión.
 
 ## Pendiente
-1. Prueba intermitente: `simuladores/fcc` falló una vez con `make test` y pasó 15 veces seguidas. Investigar con `go test -race -count=20`.
+1. (Resuelto: carreras en el simulador corregidas.) Ruben corre en el laboratorio `bin/sonda -host 192.168.1.20 -modo fdc` (solo lectura: GetFuelPrices, GetFuelSaleTrxDetails) y, opcional, `-escribir-precio 3=1.5 -restaurar 3=999.9` (escribe; solo laboratorio) y manda `sonda.log`.
 2. Cierre de turno por operador (efectivo cuadrado contra ventas).
 3. Cancelar autorizaciones sin usar: `DELETE /v1/ventas/{id}` y estado CANCELANDO ya existen y retienen la cara; falta el comando que anula la autorización en el Fusion (`Conector.Cancelar`, pregunta 19 a Wayne).
 4. Probar surtidores reales/simulados en el lazo; ajustar formatos.
