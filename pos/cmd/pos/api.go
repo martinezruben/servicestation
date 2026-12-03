@@ -82,6 +82,7 @@ func fallo(w http.ResponseWriter, err error) {
 type api struct {
 	svc *servicio.Servicio
 	acc *acceso.Servicio
+	tk  *ticketsWS
 }
 
 type manejador func(http.ResponseWriter, *http.Request, *acceso.Sesion)
@@ -156,7 +157,7 @@ func ventaVisible(ses *acceso.Sesion, v *almacen.Venta) bool {
 }
 
 func nuevaAPI(svc *servicio.Servicio, acc *acceso.Servicio) http.Handler {
-	a := &api{svc, acc}
+	a := &api{svc, acc, &ticketsWS{}}
 	mux := http.NewServeMux()
 	montarPanel(mux)
 
@@ -428,7 +429,24 @@ func nuevaAPI(svc *servicio.Servicio, acc *acceso.Servicio) http.Handler {
 		}
 		responder(w, 200, aJSON(vs[0]))
 	}))
-	mux.HandleFunc("GET /v1/eventos", a.protegido("", false, a.eventosWS))
+	mux.HandleFunc("POST /v1/eventos/ticket", a.protegido("", false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		t := a.tk.nuevo(r.Header.Get("X-Terminal-Key"), token(r))
+		responder(w, 200, map[string]any{"ticket": t, "vence_en_s": int(ticketWSVida / time.Second)})
+	}))
+	// GET /v1/eventos: con cabeceras (terminales) o con ?ticket= (navegador, que no puede mandar cabeceras en un WebSocket)
+	eventos := a.protegido("", false, a.eventosWS)
+	mux.HandleFunc("GET /v1/eventos", func(w http.ResponseWriter, r *http.Request) {
+		if t := r.URL.Query().Get("ticket"); t != "" {
+			clave, tok, ok := a.tk.canjear(t)
+			if !ok {
+				responder(w, 401, map[string]string{"error": "ticket inválido o vencido"})
+				return
+			}
+			r.Header.Set("X-Terminal-Key", clave)
+			r.Header.Set("Authorization", "Bearer "+tok)
+		}
+		eventos(w, r)
+	})
 	mux.HandleFunc("POST /v1/ventas", a.protegido(acceso.VentaCrear, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
 		var p struct {
 			RequestID string  `json:"request_id"`

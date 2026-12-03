@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -77,4 +80,48 @@ func (a *api) eventosWS(w http.ResponseWriter, r *http.Request, ses *acceso.Sesi
 			}
 		}
 	}
+}
+
+// ticketsWS: el navegador no puede poner cabeceras en un WebSocket. Con la sesión ya abierta pide un
+// ticket de un solo uso y corta vida; el ticket nunca vale como sesión en otra ruta.
+const ticketWSVida = 30 * time.Second
+
+type ticketWS struct {
+	clave, tok string
+	vence      time.Time
+}
+
+type ticketsWS struct {
+	mu sync.Mutex
+	m  map[string]ticketWS
+}
+
+func (t *ticketsWS) nuevo(clave, tok string) string {
+	b := make([]byte, 24)
+	rand.Read(b)
+	id := base64.RawURLEncoding.EncodeToString(b)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.m == nil {
+		t.m = map[string]ticketWS{}
+	}
+	ahora := time.Now()
+	for k, v := range t.m {
+		if ahora.After(v.vence) {
+			delete(t.m, k)
+		}
+	}
+	t.m[id] = ticketWS{clave, tok, ahora.Add(ticketWSVida)}
+	return id
+}
+
+func (t *ticketsWS) canjear(id string) (clave, tok string, ok bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	v, hay := t.m[id]
+	delete(t.m, id)
+	if !hay || time.Now().After(v.vence) {
+		return "", "", false
+	}
+	return v.clave, v.tok, true
 }

@@ -125,3 +125,44 @@ func TestEventosReconexionReenvia(t *testing.T) {
 		t.Fatalf("%+v", m)
 	}
 }
+
+func (e *entorno) wsTicket(t *testing.T, ticket string) (*websocket.Conn, *http.Response, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return websocket.Dial(ctx, "ws"+strings.TrimPrefix(e.srv.URL, "http")+"/v1/eventos?ticket="+ticket, nil)
+}
+
+func TestEventosConTicketDeUnSoloUso(t *testing.T) {
+	e := nuevoEntorno(t)
+	g := e.gerente()
+	_, tok := e.usuario(g, "Pedro", "OPERARIO", "2468", e.pista)
+
+	// sin sesión no hay ticket
+	if st, _, _ := e.llamar("POST", "/v1/eventos/ticket", e.pista, "", nil); st != 401 {
+		t.Fatalf("sin sesión debía dar 401, dio %d", st)
+	}
+	st, cuerpo, _ := e.llamar("POST", "/v1/eventos/ticket", e.pista, tok, nil)
+	if st != 200 {
+		t.Fatalf("ticket: %d %v", st, cuerpo)
+	}
+	tk, _ := cuerpo["ticket"].(string)
+	if tk == "" {
+		t.Fatalf("ticket vacío: %v", cuerpo)
+	}
+	c, _, err := e.wsTicket(t, tk)
+	if err != nil {
+		t.Fatalf("con ticket debía conectar: %v", err)
+	}
+	if m := leerMsg(t, c); m.Tipo != "hola" {
+		t.Fatalf("primer mensaje %+v", m)
+	}
+	c.CloseNow()
+	// se gasta al usarse
+	if _, resp, err := e.wsTicket(t, tk); err == nil || resp == nil || resp.StatusCode != 401 {
+		t.Fatalf("el ticket usado debía dar 401: err=%v resp=%v", err, resp)
+	}
+	if _, resp, err := e.wsTicket(t, "inventado"); err == nil || resp == nil || resp.StatusCode != 401 {
+		t.Fatalf("ticket inventado debía dar 401: err=%v resp=%v", err, resp)
+	}
+}

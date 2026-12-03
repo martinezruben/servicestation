@@ -43,8 +43,39 @@ async function api(metodo, ruta, cuerpo) {
 }
 const msgError = r => (r.data && r.data.error) || 'Error ' + r.status;
 
-function detenerRefresco() { if (S.refresco) { clearInterval(S.refresco); S.refresco = null; } }
+function detenerRefresco() {
+  if (S.refresco) { clearInterval(S.refresco); S.refresco = null; }
+  if (S.vivo) { S.vivo.cerrar(); S.vivo = null; }
+}
 function refrescar(fn, ms) { detenerRefresco(); fn(); S.refresco = setInterval(fn, ms); }
+
+// Tiempo real: con WebSocket (ticket de un solo uso) cada evento dispara una lectura; si el socket cae se vuelve
+// al sondeo rápido y se reintenta. Con el socket vivo basta un sondeo lento de respaldo.
+function refrescarVivo(fn, msRapido, msLento) {
+  detenerRefresco();
+  let cerrado = false, ws = null, espera = 1000, pendiente = null, timerSondeo = null, vivo = false;
+  const sondeo = ms => { clearInterval(timerSondeo); timerSondeo = setInterval(fn, ms); };
+  const disparar = () => { if (pendiente) return; pendiente = setTimeout(() => { pendiente = null; fn(); }, 150); };
+  async function abrir() {
+    if (cerrado) return;
+    const r = await api('POST', '/eventos/ticket');
+    if (cerrado) return;
+    if (!r.ok) { if (r.status === 401) return; return reintentar(); }
+    const url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/v1/eventos?ticket=' + encodeURIComponent(r.data.ticket);
+    try { ws = new WebSocket(url); } catch { return reintentar(); }
+    ws.onopen = () => { vivo = true; espera = 1000; sondeo(msLento); fn(); S.enVivo && S.enVivo(true); };
+    ws.onmessage = ev => {
+      let m; try { m = JSON.parse(ev.data); } catch { return; }
+      if (m.tipo === 'hola' && m.perdido) return fn();
+      if (/^(venta|cara|conexion|precios)\./.test(m.tipo || '')) disparar();
+    };
+    ws.onclose = () => { vivo = false; sondeo(msRapido); S.enVivo && S.enVivo(false); reintentar(); };
+    ws.onerror = () => { try { ws.close(); } catch {} };
+  }
+  function reintentar() { if (cerrado) return; setTimeout(abrir, espera); espera = Math.min(espera * 2, 15000); }
+  fn(); sondeo(msRapido); abrir();
+  S.vivo = { cerrar() { cerrado = true; clearInterval(timerSondeo); clearTimeout(pendiente); if (ws) { ws.onclose = null; try { ws.close(); } catch {} } }, get activo() { return vivo; } };
+}
 
 function salir(avisar) {
   detenerRefresco();
@@ -143,6 +174,9 @@ let estadoPOS = null;
 function armarMarco() {
   const chipFusion = h('span', { class: 'chip inactivo', id: 'chip-fusion' }, 'Fusion…');
   const chipBOS = h('span', { class: 'chip info', id: 'chip-bos', hidden: true }, 'Modo BOS');
+  const chipVivo = h('span', { class: 'chip inactivo', id: 'chip-vivo', hidden: true }, '');
+  S.enVivo = v => { chipVivo.hidden = false; chipVivo.textContent = v ? 'En vivo' : 'Sondeo'; chipVivo.className = 'chip ' + (v ? 'ok' : 'aviso'); };
+  S.ocultarVivo = () => { chipVivo.hidden = true; };
   const main = h('main', { class: 'contenedor', id: 'vista' });
   const riel = h('nav', { class: 'riel glass', 'aria-label': 'Secciones' });
   const pintarTabs = () => riel.replaceChildren(...VISTAS.filter(v => v.ver()).map(v =>
@@ -156,7 +190,7 @@ function armarMarco() {
     h('header', { class: 'barra' }, h('div', { class: 'fila' },
       h('span', { class: 'logo', 'aria-hidden': 'true' }, '⛽'),
       h('span', { class: 'marca' }, 'Panel de estación', h('small', null, S.sesion.usuario.nombre + ' · ' + S.sesion.usuario.perfil)),
-      h('span', { class: 'espacio' }), chipBOS, chipFusion, reloj,
+      h('span', { class: 'espacio' }), chipVivo, chipBOS, chipFusion, reloj,
       h('button', { class: 'btn', type: 'button', onclick: async () => { await api('DELETE', '/sesion'); salir(true); } }, 'Salir'))),
     h('div', { class: 'estructura' }, riel, main));
   async function sondearEstado() {
@@ -172,6 +206,7 @@ function armarMarco() {
 }
 function abrirVista() {
   detenerRefresco();
+  if (S.ocultarVivo) S.ocultarVivo();
   const v = VISTAS.find(x => x.id === S.vista) || VISTAS[0];
   const main = document.getElementById('vista');
   main.replaceChildren();
@@ -232,7 +267,7 @@ function vistaTablero(main) {
         h('div', { class: 'grande' }, i.k === 'cobrar' ? 'Cobrar' : x.ocupada ? 'Venta activa' : 'Lista'));
     })));
   }
-  refrescar(async () => {
+  const leerTablero = async () => {
     const pedidos = [api('GET', '/caras'), api('GET', '/ventas?limite=100')];
     if (sel) pedidos.push(api('GET', '/ventas?limite=6&cara=' + sel));
     const [c, v, hh] = await Promise.all(pedidos);
@@ -249,7 +284,8 @@ function vistaTablero(main) {
       const enCurso = v.data.ventas.filter(x => !FIN.includes(x.estado));
       venActivas.replaceChildren(enCurso.length ? tablaVentas(enCurso) : vacio('No hay ventas en curso.'));
     }
-  }, 2000);
+  };
+  refrescarVivo(leerTablero, 2000, 10000);
 }
 
 // ---------- ventas ----------

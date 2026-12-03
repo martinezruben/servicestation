@@ -123,8 +123,17 @@ paths:
         Si el cliente consume demasiado lento, el POS cierra con 1013: reconectar con `desde`.
       parameters:
         - {name: desde, in: query, required: false, schema: {type: integer, format: int64}}
+        - {name: ticket, in: query, required: false, schema: {type: string}, description: "Alternativa a las cabeceras (navegador); ver /v1/eventos/ticket"}
       security: [{sesion: []}]
       responses: {'101': {description: "Cambio a WebSocket"}, '401': {description: "Sesión inválida"}}
+  /v1/eventos/ticket:
+    post:
+      summary: "Ticket de un solo uso (30 s) para abrir el WebSocket desde un navegador"
+      description: |
+        El navegador no puede mandar X-Terminal-Key en un WebSocket. Con la sesión abierta se pide un ticket y se
+        conecta a `/v1/eventos?ticket=...`; el ticket se gasta al usarse. Las terminales siguen usando cabeceras.
+      security: [{sesion: []}]
+      responses: {'200': {description: "{ticket, vence_en_s}"}}
   /v1/ventas:
     get:
       summary: "Ventas recientes, la más nueva primero"
