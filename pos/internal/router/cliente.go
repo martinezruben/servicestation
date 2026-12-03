@@ -38,6 +38,11 @@ func ConectarCon(addr string, eco time.Duration) (*Cliente, error) {
 func (c *Cliente) Enviar(m Mensaje) error {
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
+	select {
+	case <-c.cerrado: // ya cerrado: no se escribe (una escritura tras el cierre del otro lado puede "tener éxito")
+		return fcc.ErrSinConexion
+	default:
+	}
 	c.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	_, err := c.conn.Write(Codificar(m))
 	if err != nil {
@@ -87,7 +92,7 @@ func (c *Cliente) Cerrado() <-chan struct{} { return c.cerrado }
 
 func (c *Cliente) Cerrar() {
 	c.once.Do(func() {
+		c.conn.Close() // primero la conexión, luego el aviso: quien despierta ya la ve cerrada
 		close(c.cerrado)
-		c.conn.Close()
 	})
 }

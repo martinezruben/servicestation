@@ -191,3 +191,65 @@ func TestEjecutarUsaElIntervaloQuePideElHost(t *testing.T) {
 		t.Fatalf("solo %d ciclos", n)
 	}
 }
+
+func TestTurnoCerradoSeReenvíaHastaElAck(t *testing.T) {
+	c, h, _, alm := montar(t)
+	if _, err := alm.AbrirTurno("u1", "T1", []int{1, 2}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := alm.AbrirTurno("u2", "T2", []int{3}, nil); err != nil {
+		t.Fatal(err)
+	}
+	cerrado, err := alm.CerrarTurno("u1", 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// ciclo 1: el host NO confirma; el turno cerrado va completo y el abierto solo como estado
+	if err := c.Ciclo(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	s := h.recibidas[0]
+	if len(s.TurnosCerrados) != 1 || s.TurnosCerrados[0].ID != cerrado.ID || s.TurnosCerrados[0].Estado != "CERRADO" || s.TurnosCerrados[0].EfectivoContado == nil {
+		t.Fatalf("turnos cerrados: %+v", s.TurnosCerrados)
+	}
+	if len(s.TurnosAbiertos) != 1 || s.TurnosAbiertos[0].Operador != "u2" || len(s.TurnosAbiertos[0].Caras) != 1 {
+		t.Fatalf("turnos abiertos: %+v", s.TurnosAbiertos)
+	}
+	// ciclo 2: sin ack se reenvía; el host confirma ahora
+	h.mu.Lock()
+	h.respuesta = Respuesta{AckTurnos: []string{cerrado.ID, "no-existe"}}
+	h.mu.Unlock()
+	if err := c.Ciclo(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.recibidas[1].TurnosCerrados) != 1 {
+		t.Fatalf("sin ack debía reenviarse: %+v", h.recibidas[1].TurnosCerrados)
+	}
+	// ciclo 3: confirmado, ya no va
+	if err := c.Ciclo(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(h.recibidas[2].TurnosCerrados); n != 0 {
+		t.Fatalf("con ack no debe reenviarse: %d", n)
+	}
+	// cuando el otro turno cierra, pasa de abierto a cerrado pendiente
+	alm.CerrarTurno("u2", 0, nil)
+	c.Ciclo(context.Background())
+	u := h.recibidas[3]
+	if len(u.TurnosAbiertos) != 0 || len(u.TurnosCerrados) != 1 || u.TurnosCerrados[0].Operador != "u2" {
+		t.Fatalf("tras cerrar: abiertos=%+v cerrados=%+v", u.TurnosAbiertos, u.TurnosCerrados)
+	}
+}
+
+func TestTurnoNoSeConfirmaSiElHostFalla(t *testing.T) {
+	c, h, _, alm := montar(t)
+	alm.AbrirTurno("u1", "T1", []int{1}, nil)
+	alm.CerrarTurno("u1", 0, nil)
+	h.status = 500
+	if err := c.Ciclo(context.Background()); err == nil {
+		t.Fatal("esperaba error")
+	}
+	if p, _ := alm.TurnosParaSync(10); len(p) != 1 {
+		t.Fatalf("el turno debe seguir pendiente: %d", len(p))
+	}
+}

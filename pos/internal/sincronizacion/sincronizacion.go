@@ -95,6 +95,17 @@ type Solicitud struct {
 	// Rechazadas: órdenes que el POS no pudo aceptar (inválidas). Se reenvían en cada ciclo mientras el POS siga
 	// encendido; el host las deduplica por id. Quedan además en el log del POS.
 	Rechazadas []Rechazo `json:"rechazadas,omitempty"`
+	// TurnosCerrados: turnos cuadrados en el POS que el host aún no confirmó (ack_turnos). Se reenvían en cada ciclo.
+	TurnosCerrados []*almacen.Turno `json:"turnos_cerrados"`
+	// TurnosAbiertos: los turnos en curso ahora mismo (estado completo en cada ciclo, no acumulativo).
+	TurnosAbiertos []TurnoAbierto `json:"turnos_abiertos"`
+}
+
+type TurnoAbierto struct {
+	ID       string    `json:"id"`
+	Operador string    `json:"operador"`
+	Abierto  time.Time `json:"abierto"`
+	Caras    []int     `json:"caras"`
 }
 
 type Rechazo struct {
@@ -119,6 +130,7 @@ type Respuesta struct {
 	Ordenes      []OrdenHost `json:"ordenes"`
 	Cancelar     []string    `json:"cancelar"`
 	Ack          []Ack       `json:"ack"`
+	AckTurnos    []string    `json:"ack_turnos"`
 	IntervaloSeg int         `json:"intervalo_seg,omitempty"`
 	HoraHost     time.Time   `json:"hora_host"`
 }
@@ -148,6 +160,18 @@ func (c *Cliente) Ciclo(ctx context.Context) error {
 		for _, p := range ps {
 			sol.Precios[p.Producto] = p.Precio
 		}
+	}
+	sol.TurnosCerrados, err = c.alm.TurnosParaSync(20)
+	if err != nil {
+		return err
+	}
+	sol.TurnosAbiertos = []TurnoAbierto{}
+	ab, err := c.alm.TurnosAbiertos()
+	if err != nil {
+		return err
+	}
+	for _, t := range ab {
+		sol.TurnosAbiertos = append(sol.TurnosAbiertos, TurnoAbierto{ID: t.ID, Operador: t.Operador, Abierto: t.Abierto, Caras: t.Caras})
 	}
 	cuerpo, _ := json.Marshal(sol)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.URL+"/v1/sync", bytes.NewReader(cuerpo))
@@ -193,6 +217,11 @@ func (c *Cliente) Ciclo(ctx context.Context) error {
 	}
 	for _, a := range r.Ack {
 		if err := c.alm.MarcarReportado(a.OrdenID, a.Estado); err != nil {
+			return err
+		}
+	}
+	for _, id := range r.AckTurnos {
+		if err := c.alm.MarcarTurnoSincronizado(id); err != nil {
 			return err
 		}
 	}

@@ -40,6 +40,10 @@ type host struct {
 	ultimaSol map[string]any
 	ultimaVez time.Time
 	intervalo int
+	// turnos cerrados recibidos, por id (idempotente), y los abiertos que informó el POS en su último ciclo
+	turnos      map[string]json.RawMessage
+	ordenTurnos []string
+	abiertos    json.RawMessage
 }
 
 func (h *host) sync(w http.ResponseWriter, r *http.Request) {
@@ -55,6 +59,8 @@ func (h *host) sync(w http.ResponseWriter, r *http.Request) {
 			Estado  string `json:"estado"`
 			Motivo  string `json:"motivo"`
 		} `json:"resultados"`
+		TurnosCerrados []json.RawMessage `json:"turnos_cerrados"`
+		TurnosAbiertos json.RawMessage   `json:"turnos_abiertos"`
 	}
 	var crudo map[string]any
 	body := http.MaxBytesReader(w, r.Body, 1<<20)
@@ -81,6 +87,22 @@ func (h *host) sync(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// turnos cerrados: se guardan por id (repetir no duplica) y se confirman todos los recibidos
+	ackTurnos := []string{}
+	for _, raw := range s.TurnosCerrados {
+		var t struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(raw, &t) != nil || t.ID == "" {
+			continue
+		}
+		if _, ya := h.turnos[t.ID]; !ya {
+			h.turnos[t.ID] = raw
+			h.ordenTurnos = append(h.ordenTurnos, t.ID)
+		}
+		ackTurnos = append(ackTurnos, t.ID)
+	}
+	h.abiertos = s.TurnosAbiertos
 	nuevas, max := []*orden{}, cursor
 	for _, o := range h.ordenes {
 		if o.Seq > cursor {
@@ -92,7 +114,7 @@ func (h *host) sync(w http.ResponseWriter, r *http.Request) {
 	}
 	cancelar := h.cancelar
 	json.NewEncoder(w).Encode(map[string]any{
-		"cursor": strconv.Itoa(max), "ordenes": nuevas, "cancelar": cancelar, "ack": ack,
+		"cursor": strconv.Itoa(max), "ordenes": nuevas, "cancelar": cancelar, "ack": ack, "ack_turnos": ackTurnos,
 		"intervalo_seg": h.intervalo, "hora_host": time.Now().UTC(),
 	})
 }
@@ -118,14 +140,19 @@ func (h *host) admin(w http.ResponseWriter, r *http.Request) {
 		h.cancelar = append(h.cancelar, strings.TrimPrefix(r.URL.Path, "/admin/cancelar/"))
 		fmt.Fprintln(w, "ok")
 	case r.Method == http.MethodGet && r.URL.Path == "/admin/estado":
-		json.NewEncoder(w).Encode(map[string]any{"ordenes": h.ordenes, "ultima_solicitud": h.ultimaSol, "hace_seg": int(time.Since(h.ultimaVez).Seconds())})
+		cerrados := []json.RawMessage{}
+		for _, id := range h.ordenTurnos {
+			cerrados = append(cerrados, h.turnos[id])
+		}
+		json.NewEncoder(w).Encode(map[string]any{"ordenes": h.ordenes, "turnos_cerrados": cerrados, "turnos_abiertos": h.abiertos,
+			"ultima_solicitud": h.ultimaSol, "hace_seg": int(time.Since(h.ultimaVez).Seconds())})
 	default:
 		http.NotFound(w, r)
 	}
 }
 
 func nuevo(clave, estacion string, intervalo int) http.Handler {
-	h := &host{clave: clave, estacion: estacion, intervalo: intervalo}
+	h := &host{clave: clave, estacion: estacion, intervalo: intervalo, turnos: map[string]json.RawMessage{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/sync", h.sync)
 	mux.HandleFunc("/admin/", h.admin)
