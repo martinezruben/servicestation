@@ -78,5 +78,28 @@ Un cambio "inmediato" llega, como máximo, un intervalo después de que el host 
 - **BOS (host maestro)**: ejecuta el **cierre de día**. Cuando todos los turnos del día de la estación están en el BOS y confirmados (`ack_turnos`), y no hay `turnos_abiertos` de esa estación, el BOS puede cerrar el día. La fecha operativa de un turno la decide el BOS con `abierto`/`cerrado` (zona de la estación: America/Santo_Domingo, UTC−4 sin horario de verano). Si una estación tiene un turno abierto o un cierre pendiente de llegar, el día de esa estación no se cierra.
 - El simulador (`bin/sim-host`) solo guarda los turnos y los confirma; el cierre de día no está simulado.
 
+## Usuarios, roles y claves (DISEÑO, aún no implementado)
+El BOS administra usuarios, roles y PIN; el POS los aplica (`docs/USUARIOS_BOS.md`, `contratos/permisos.md`). Campos nuevos en `/v1/sync`:
+
+**Solicitud**: `"catalogo_permisos": 1`, `"cursor_usuarios": "42"`, y los cambios de PIN hechos en el POS, hasta el `ack_pin`:
+```json
+"cambios_pin": [{"usuario_id": "u-17", "pin_idx": "<hex>", "base_version": 3}]
+```
+**Respuesta**: usuarios nuevos o cambiados desde el cursor, y la confirmación de los PIN:
+```json
+"usuarios": [
+  {"id": "u-17", "nombre": "Pedro Pérez", "rol": "Operario", "activo": true,
+   "permisos": ["venta.crear", "venta.cobrar", "venta.ver_propias"],
+   "pin": {"idx": "<hex>", "version": 4, "temporal": true}}
+],
+"cursor_usuarios": "43",
+"ack_pin": [{"usuario_id": "u-17", "version": 4, "aceptado": true}]
+```
+- Solo se envían los usuarios que pueden entrar a esa estación; `permisos` ya viene resuelto para ella.
+- `pin.idx` = `HMAC-SHA256(secreto_de_la_cadena, PIN)` en hexadecimal; el PIN nunca viaja. `version` sube con cada reset o cambio.
+- `activo: false` cierra las sesiones del usuario en el POS.
+- `ack_pin.aceptado: false` (la versión base ya no es vigente, o el PIN lo usa otro usuario): el POS descarta su cambio o pide uno nuevo.
+- Todo es idempotente por `id` + `version`.
+
 ## Pendiente
 Registro de la estación y rotación de claves en el host, mTLS, directorio de usuarios (nombre del operador), y ventas cerradas.

@@ -1,5 +1,7 @@
 # Usuarios, perfiles y terminales del POS
 
+> **Modo autónomo.** Con el BOS conectado los usuarios, roles, permisos y claves se definen en el BOS y bajan al POS: ver `docs/USUARIOS_BOS.md` (diseño por confirmar). Este documento describe el comportamiento actual, que se conserva sin BOS.
+
 ## Perfiles (hoy)
 | | Operario | Asistente | Gerente |
 |---|:-:|:-:|:-:|
