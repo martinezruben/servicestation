@@ -208,7 +208,7 @@ func TestCambioDePrecioTodoONada(t *testing.T) {
 	if got := precioDe(t, c, 3); got != "5" {
 		t.Fatalf("precio inicial %s", got)
 	}
-	c.enviar(req("ChangeFuelPrice", "POS1", "2", `<FuelPrices><Price ProductNo="3" UnitPrice="295.5"/><Price ProductNo="6" UnitPrice="280.25"/></FuelPrices>`))
+	c.enviar(req("ChangeFuelPrice", "POS1", "2", `<Product ProductNo="3"><FuelMode ModeNo="1"><PriceNew>295.5</PriceNew><EffectiveDateTime></EffectiveDateTime></FuelMode></Product><Product ProductNo="6"><FuelMode ModeNo="1"><PriceNew>280.25</PriceNew><EffectiveDateTime></EffectiveDateTime></FuelMode></Product>`))
 	if r := c.hasta("ChangeFuelPrice"); !strings.Contains(r, "ERRCD_OK") {
 		t.Fatalf("cambiar: %s", r)
 	}
@@ -217,8 +217,8 @@ func TestCambioDePrecioTodoONada(t *testing.T) {
 	}
 	// un producto desconocido o un valor inválido rechaza TODO: no se aplica la parte buena
 	for _, malo := range []string{
-		`<FuelPrices><Price ProductNo="3" UnitPrice="1.000"/><Price ProductNo="99" UnitPrice="2.000"/></FuelPrices>`,
-		`<FuelPrices><Price ProductNo="3" UnitPrice="1.000"/><Price ProductNo="6" UnitPrice="0"/></FuelPrices>`,
+		`<Product ProductNo="3"><FuelMode ModeNo="1"><PriceNew>1.000</PriceNew></FuelMode></Product><Product ProductNo="99"><FuelMode ModeNo="1"><PriceNew>2.000</PriceNew></FuelMode></Product>`,
+		`<Product ProductNo="3"><FuelMode ModeNo="1"><PriceNew>1.000</PriceNew></FuelMode></Product><Product ProductNo="6"><FuelMode ModeNo="1"><PriceNew>0</PriceNew></FuelMode></Product>`,
 		``,
 	} {
 		c.enviar(req("ChangeFuelPrice", "POS1", "3", malo))
@@ -235,7 +235,7 @@ func TestLaVentaUsaElPrecioVigenteDelProducto(t *testing.T) {
 	f := nuevo("FDC_READY", 5, 10*time.Millisecond, 10*time.Millisecond)
 	c := conectar(t, f)
 	logon(c, "POS1")
-	c.enviar(req("ChangeFuelPrice", "POS1", "2", `<FuelPrices><Price ProductNo="3" UnitPrice="10.000"/></FuelPrices>`))
+	c.enviar(req("ChangeFuelPrice", "POS1", "2", `<Product ProductNo="3"><FuelMode ModeNo="1"><PriceNew>10.000</PriceNew></FuelMode></Product>`))
 	c.hasta("ChangeFuelPrice")
 	c.enviar(req("AuthoriseFuelPoint", "POS1", "3", `<DeviceClass Type="FP" DeviceID="1"><MaxTrxAmount>50.00</MaxTrxAmount><ReleaseToken>V1</ReleaseToken></DeviceClass>`))
 	c.hasta("AuthoriseFuelPoint")

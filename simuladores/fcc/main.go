@@ -40,11 +40,15 @@ type mensaje struct {
 	POS         struct {
 		InterfaceVersion string      `xml:"InterfaceVersion"`
 		Device           deviceClass `xml:"DeviceClass"`
-		// SIN VERIFICAR contra el Fusion de Wayne: forma de ChangeFuelPrice.
+		// ChangeFuelPrice según IFSF Part 3-27 §14.12: Product/FuelMode/{PriceNew,EffectiveDateTime}.
+		// La forma EXACTA que acepta el Fusion de Wayne aún se debe confirmar en el laboratorio.
 		Prices []struct {
 			ProductNo string `xml:"ProductNo,attr"`
-			UnitPrice string `xml:"UnitPrice,attr"`
-		} `xml:"FuelPrices>Price"`
+			Modes     []struct {
+				ModeNo   string `xml:"ModeNo,attr"`
+				PriceNew string `xml:"PriceNew"`
+			} `xml:"FuelMode"`
+		} `xml:"Product"`
 	} `xml:"POSdata"`
 }
 
@@ -301,26 +305,29 @@ func (f *fcc) manejar(s *sesion, m *mensaje) {
 		}
 		f.mu.Unlock()
 		s.enviar(resp(m, "Success", b.String()))
-	case "ChangeFuelPrice": // SIN VERIFICAR: nombre y forma. Todo o nada.
+	case "ChangeFuelPrice": // IFSF §14.12. Todo o nada dentro de una misma petición. EffectiveDateTime se ignora (aplica de inmediato).
 		nuevos := map[int]float64{}
 		codigo := "ERRCD_OK"
+		n := 0
 		for _, p := range m.POS.Prices {
 			prod := atoi(p.ProductNo)
-			var v float64
-			fmt.Sscanf(p.UnitPrice, "%f", &v)
 			f.mu.Lock()
 			_, existe := f.precios[prod]
 			f.mu.Unlock()
-			switch {
-			case !existe:
+			if !existe {
 				codigo = "ERRCD_BADPROD"
-			case v <= 0:
-				codigo = "ERRCD_BADVAL"
-			default:
+			}
+			for _, md := range p.Modes {
+				n++
+				var v float64
+				fmt.Sscanf(md.PriceNew, "%f", &v)
+				if md.ModeNo != "1" || v <= 0 {
+					codigo = "ERRCD_BADVAL"
+				}
 				nuevos[prod] = v
 			}
 		}
-		if len(m.POS.Prices) == 0 {
+		if n == 0 {
 			codigo = "ERRCD_BADVAL"
 		}
 		if codigo == "ERRCD_OK" {
