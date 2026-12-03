@@ -19,7 +19,7 @@ async function api(metodo, ruta, token, cuerpo) {
 }
 
 (async () => {
-  const b = await chromium.launch();
+  const b = await chromium.launch({ executablePath: process.env.PW_CHROME || undefined, args: ['--no-sandbox'] });
   const ctx = await b.newContext({ viewport: { width: 1280, height: 900 } });
   const p = await ctx.newPage(); global.__p = p;
   p.on('console', m => { if (m.type() === 'error') errores.push('console: ' + m.text()); });

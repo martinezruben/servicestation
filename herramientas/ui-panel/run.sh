@@ -5,8 +5,12 @@ set -eu
 cd "$(dirname "$0")/../.."
 make build >/dev/null
 T=$(mktemp -d); trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$T"' EXIT
-# PW_NO_INSTALL=1: usar el Playwright ya instalado (NODE_PATH) en lugar de instalar el de package.json
-if [ -z "${PW_NO_INSTALL:-}" ]; then (cd herramientas/ui-panel && npm ci --no-audit --no-fund --silent && npx playwright install --with-deps chromium >/dev/null); fi
+# PW_NO_INSTALL=1: usar el Playwright ya instalado (NODE_PATH). PW_CHROME=/ruta/chrome: usar ese Chrome/Chromium del sistema.
+# Sin ninguno: npm ci y descarga de chromium (sin --with-deps: no todas las distribuciones lo soportan).
+if [ -z "${PW_NO_INSTALL:-}" ]; then
+  (cd herramientas/ui-panel && npm ci --no-audit --no-fund --silent)
+  if [ -z "${PW_CHROME:-}" ]; then (cd herramientas/ui-panel && npx playwright install chromium >/dev/null); fi
+fi
 if curl -s -o /dev/null http://127.0.0.1:28080/v1/estado; then echo "FALLA: el puerto 28080 ya está en uso (¿otro bin/pos?)"; exit 1; fi
 bin/sim-fcc -escuchar 127.0.0.1:24710 >"$T/fcc.log" 2>&1 &
 sleep 1

@@ -60,4 +60,8 @@ jobs:
         with:
           node-version: "22"
       - name: Pruebas de interfaz del panel (Playwright)
-        run: make ui-panel
+        run: |
+          # Chrome del runner: evita descargar navegadores y depender de que Playwright soporte esta distribución
+          export PW_CHROME="$(command -v google-chrome || command -v chromium || true)"
+          echo "Navegador: ${PW_CHROME:-ninguno (se descarga chromium)}"
+          make ui-panel
