@@ -160,6 +160,16 @@ paths:
       security: [{sesion: []}]
       parameters: [{name: id, in: path, required: true, schema: {type: string}}]
       responses: {'200': {description: Venta}}
+    delete:
+      summary: Cancelar una venta que aún no despachó
+      description: |
+        CREADA se cancela de inmediato. AUTORIZADA pasa a CANCELANDO: la cara sigue retenida hasta que el POS
+        confirme que el surtidor volvió a reposo sin transacción (entonces CANCELADA). El Fusion no tiene aún un
+        comando verificado para anular la autorización (pregunta 19). Si el cliente despacha igual, la venta sigue
+        su curso normal y se cobra. Repetir la llamada es idempotente. Con la manguera levantada o después: 409.
+      security: [{sesion: []}]
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses: {'200': {description: Venta (CANCELANDO o CANCELADA)}, '404': {description: No existe o es de otro operario}, '409': {description: Ya no se puede cancelar}}
   /v1/ventas/{id}/reimpresion:
     post:
       summary: Reimprimir, enviar por correo o generar QR

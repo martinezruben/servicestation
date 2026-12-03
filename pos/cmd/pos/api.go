@@ -381,6 +381,20 @@ func nuevaAPI(svc *servicio.Servicio, acc *acceso.Servicio) http.Handler {
 		}
 		responder(w, 200, aJSON(v))
 	}))
+	mux.HandleFunc("DELETE /v1/ventas/{id}", a.protegido(acceso.VentaCrear, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		v, err := svc.Obtener(r.PathValue("id"))
+		if err == nil && !ventaVisible(ses, v) {
+			err = almacen.ErrNoExiste
+		}
+		if err == nil {
+			v, err = svc.Cancelar(v.ID)
+		}
+		if err != nil {
+			fallo(w, err)
+			return
+		}
+		responder(w, 200, aJSON(v))
+	}))
 	mux.HandleFunc("POST /v1/ventas/{id}/cobro", a.protegido(acceso.VentaCobrar, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
 		v, err := svc.Obtener(r.PathValue("id"))
 		if err == nil && !ventaVisible(ses, v) {

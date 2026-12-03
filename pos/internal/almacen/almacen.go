@@ -81,8 +81,9 @@ CREATE TABLE IF NOT EXISTS ventas(
   creada TEXT NOT NULL,
   actualizada TEXT NOT NULL
 );
-CREATE UNIQUE INDEX IF NOT EXISTS ux_cara_activa ON ventas(cara)
-  WHERE estado IN ('CREADA','AUTORIZANDO','AUTORIZADA','ABIERTA','DESPACHANDO');
+DROP INDEX IF EXISTS ux_cara_activa; -- se recrea siempre: la lista de estados que ocupan cara cambió (CANCELANDO)
+CREATE UNIQUE INDEX ux_cara_activa ON ventas(cara)
+  WHERE estado IN ('CREADA','AUTORIZANDO','AUTORIZADA','CANCELANDO','ABIERTA','DESPACHANDO');
 CREATE TABLE IF NOT EXISTS eventos(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   venta_id TEXT NOT NULL,
@@ -181,7 +182,7 @@ func (a *Almacen) PorToken(t string) (*Venta, error) {
 
 // ActivaDeCara devuelve la venta que ocupa la cara, si existe.
 func (a *Almacen) ActivaDeCara(cara int) (*Venta, error) {
-	return leer(a.db.QueryRow(`SELECT `+cols+` FROM ventas WHERE cara=? AND estado IN ('CREADA','AUTORIZANDO','AUTORIZADA','ABIERTA','DESPACHANDO')`, cara))
+	return leer(a.db.QueryRow(`SELECT `+cols+` FROM ventas WHERE cara=? AND estado IN ('CREADA','AUTORIZANDO','AUTORIZADA','CANCELANDO','ABIERTA','DESPACHANDO')`, cara))
 }
 
 // Transicion cambia el estado validando la máquina de estados y registra el evento.
@@ -326,7 +327,7 @@ func (a *Almacen) Eventos(id string) (out []string) {
 
 // Pendientes devuelve las ventas que aún no llegaron a un estado final.
 func (a *Almacen) Pendientes() ([]*Venta, error) {
-	rows, err := a.db.Query(`SELECT ` + cols + ` FROM ventas WHERE estado IN ('CREADA','AUTORIZANDO','AUTORIZADA','ABIERTA','DESPACHANDO','COLGADA','COBRANDO') ORDER BY creada`)
+	rows, err := a.db.Query(`SELECT ` + cols + ` FROM ventas WHERE estado IN ('CREADA','AUTORIZANDO','AUTORIZADA','CANCELANDO','ABIERTA','DESPACHANDO','COLGADA','COBRANDO') ORDER BY creada`)
 	if err != nil {
 		return nil, err
 	}

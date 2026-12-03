@@ -56,6 +56,8 @@ type Conector interface {
 	Autorizar(dev int, monto float64, token string, bloquear bool, productos []int) error
 	Bloquear(dev, seq int) error
 	Limpiar(dev, seq int) error
+	// Cancelar anula una autorización que nadie usó. ErrNoImplementado hasta que Wayne confirme el comando (pregunta 19).
+	Cancelar(dev int) error
 	Totales() ([]Totalizador, error)
 	Detalles() ([]VentaFCC, error)
 	Estados() (map[int]string, error)

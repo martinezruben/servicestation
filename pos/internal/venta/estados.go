@@ -14,6 +14,7 @@ const (
 	Colgada     Estado = "COLGADA" // venta terminada, lista para cobrar
 	Cobrando    Estado = "COBRANDO"
 	Cerrada     Estado = "CERRADA"
+	Cancelando  Estado = "CANCELANDO" // se pidió cancelar; la cara sigue retenida hasta confirmar que el surtidor no despachó
 	Cancelada   Estado = "CANCELADA"
 	Fallida     Estado = "FALLIDA" // el Fusion rechazó la autorización
 )
@@ -21,7 +22,9 @@ const (
 var permitidas = map[Estado][]Estado{
 	Creada:      {Autorizando, Cancelada},
 	Autorizando: {Autorizada, Abierta, Despachando, Fallida, Colgada},
-	Autorizada:  {Abierta, Despachando, Colgada, Cancelada},
+	Autorizada:  {Abierta, Despachando, Colgada, Cancelada, Cancelando},
+	// si el cliente despacha igual, la venta sigue su curso normal: nunca se pierde combustible entregado
+	Cancelando:  {Cancelada, Abierta, Despachando, Colgada},
 	Abierta:     {Despachando, Colgada},
 	Despachando: {Colgada},
 	Colgada:     {Cobrando, Cerrada},
@@ -31,7 +34,7 @@ var permitidas = map[Estado][]Estado{
 // Activa indica si la venta ocupa la cara (reserva atómica de cara).
 func (e Estado) OcupaCara() bool {
 	switch e {
-	case Creada, Autorizando, Autorizada, Abierta, Despachando:
+	case Creada, Autorizando, Autorizada, Cancelando, Abierta, Despachando:
 		return true
 	}
 	return false

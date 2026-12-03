@@ -54,3 +54,6 @@ func (a *Adaptador) traducir() {
 		}
 	}
 }
+
+// Cancelar: sin comando verificado para anular una autorización sin usar (pregunta 19 a Wayne).
+func (a *Adaptador) Cancelar(int) error { return fcc.ErrNoImplementado }
