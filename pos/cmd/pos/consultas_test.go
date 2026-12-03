@@ -26,13 +26,14 @@ func TestPreciosPermisosYValidacion(t *testing.T) {
 	if c, _, _ := e.llamar("PUT", "/v1/precios/abc", e.panel, g, map[string]any{"nombre": "G", "precio": 1}); c != 400 {
 		t.Errorf("producto no numérico: %d", c)
 	}
-	if c, _, _ := e.llamar("PUT", "/v1/precios/3", e.panel, g, map[string]any{"nombre": "Gasolina Premium", "precio": 295.5}); c != 204 {
-		t.Fatalf("gerente fija precio: %d", c)
+	// el cambio manual crea una orden inmediata local: 202, y la lista NO cambia hasta que el Fusion confirme
+	c, m, _ := e.llamar("PUT", "/v1/precios/3", e.panel, g, map[string]any{"nombre": "Gasolina Premium", "precio": 295.5})
+	if c != 202 || m["origen"] != "local" || m["estado"] != "RECIBIDA" {
+		t.Fatalf("gerente pide cambio de precio: %d %v", c, m)
 	}
-	c, m, _ := e.llamar("GET", "/v1/precios", e.pista, tokOp, nil)
-	ps, _ := m["precios"].([]any)
-	if c != 200 || len(ps) != 1 || ps[0].(map[string]any)["precio"] != 295.5 {
-		t.Fatalf("el operario lee los precios: %d %v", c, m)
+	c, m, _ = e.llamar("GET", "/v1/precios", e.pista, tokOp, nil)
+	if ps, _ := m["precios"].([]any); c != 200 || len(ps) != 0 {
+		t.Fatalf("la lista no debía cambiar sin confirmación del Fusion: %d %v", c, m)
 	}
 }
 

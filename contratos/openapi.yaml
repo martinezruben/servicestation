@@ -116,6 +116,7 @@ paths:
         - `venta.estado` {id, cara, estado, forma_pago, monto, volumen, precio}: solo las ventas propias, o todas con permiso venta.ver_todas.
         - `cara.estado` {cara, estado}: estado del surtidor en vocabulario FDC (FDC_STARTED, FDC_FUELLING, ...).
         - `conexion.estado` {fusion_conectado}.
+        - `precios.orden` {id, estado, motivo, aplicar_en}: cada cambio de estado de una orden de precio.
         `precios.actualizados` {lista de precios}: al fijar un precio.
         Pendiente: `venta.avance` (monto/volumen en curso).
         La sesión se revalida cada 30 s: si se cierra o vence, el POS cierra el socket (código 1008).
@@ -220,8 +221,11 @@ paths:
       responses: {'200': {description: '{precios:[{producto, nombre, precio, actualizado, por}]}'}}
   /v1/precios/{producto}:
     put:
-      summary: "Fijar el precio de lista de un producto (permiso precios.cambiar)"
-      description: "Publica el evento `precios.actualizados` con la lista completa."
+      summary: "Cambio manual de precio en la estación (permiso precios.cambiar)"
+      description: |
+        Crea una orden de cambio **inmediata** de origen `local` (mismo camino que las del host; ver /v1/precios/ordenes).
+        Responde 202 con la orden: el precio de lista **cambia solo cuando el Fusion confirma** el cambio
+        (evento `precios.actualizados`). Si el Fusion no está conectado, la orden espera.
       security: [{sesion: []}]
       parameters: [{name: producto, in: path, required: true, schema: {type: integer}}]
       requestBody:
@@ -232,9 +236,82 @@ paths:
               type: object
               required: [nombre, precio]
               properties: {nombre: {type: string}, precio: {type: number, minimum: 0, exclusiveMinimum: true}}
-      responses: {'204': {description: "Guardado"}, '400': {description: "Producto, nombre o precio no válidos"}, '403': {description: "Sin permiso"}}
+      responses:
+        '202': {description: "Orden creada", content: {application/json: {schema: {$ref: '#/components/schemas/OrdenPrecio'}}}}
+        '400': {description: "Producto, nombre o precio no válidos"}
+        '403': {description: "Sin permiso"}
+  /v1/precios/ordenes:
+    post:
+      summary: "Crear una orden de cambio de precios, inmediata o programada (permiso precios.cambiar)"
+      description: |
+        Es lo que baja del host en la sincronización (ver docs/SINCRONIZACION_PRECIOS.md). `id` la hace idempotente:
+        repetirla devuelve la original (200) aunque el cuerpo difiera. `aplicar_en` en RFC 3339 **con zona**
+        (por ejemplo `2026-12-25T06:00:00-04:00`); vacío = en cuanto el POS la reciba. Si la hora ya pasó, se aplica
+        de inmediato y se marca el atraso. **El POS decide cuándo ejecutarla**: guarda la hora y la envía al Fusion
+        al llegar; confirma leyendo los precios y solo entonces cambia su lista.
+        Autenticación del host: por ahora una sesión con permiso `precios.cambiar`; se definirá con el contrato del host.
+      security: [{sesion: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, items]
+              properties:
+                id: {type: string, maxLength: 64}
+                aplicar_en: {type: string, format: date-time, nullable: true}
+                items:
+                  type: array
+                  minItems: 1
+                  maxItems: 50
+                  items:
+                    type: object
+                    required: [producto, precio]
+                    properties: {producto: {type: integer}, nombre: {type: string, maxLength: 60}, precio: {type: number, minimum: 0, exclusiveMinimum: true}}
+      responses:
+        '201': {description: "Orden creada", content: {application/json: {schema: {$ref: '#/components/schemas/OrdenPrecio'}}}}
+        '200': {description: "Ya existía ese id: se devuelve la original", content: {application/json: {schema: {$ref: '#/components/schemas/OrdenPrecio'}}}}
+        '400': {description: "Orden no válida (id, productos, precios, hora sin zona o a más de un año)"}
+        '403': {description: "Sin permiso"}
+    get:
+      summary: "Órdenes de precio, la más reciente primero (permiso precios.cambiar)"
+      security: [{sesion: []}]
+      parameters:
+        - {name: estado, in: query, required: false, schema: {type: string, enum: [RECIBIDA, PROGRAMADA, ENVIANDO, APLICADA, FALLIDA, CANCELADA]}}
+        - {name: limite, in: query, required: false, schema: {type: integer, maximum: 100}}
+      responses: {'200': {description: "{ordenes:[OrdenPrecio]}"}}
+  /v1/precios/ordenes/{id}:
+    get:
+      summary: "Una orden de precio, con su auditoría (permiso precios.cambiar)"
+      security: [{sesion: []}]
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses: {'200': {description: "Orden", content: {application/json: {schema: {$ref: '#/components/schemas/OrdenPrecio'}}}}, '404': {description: "No existe"}}
+    delete:
+      summary: "Cancelar una orden que aún no empezó a enviarse (permiso precios.cambiar)"
+      description: "Solo RECIBIDA o PROGRAMADA. Idempotente. Una orden ya en ENVIANDO, APLICADA o FALLIDA no se cancela (409). El host debe cancelar con margen: la cancelación solo llega al POS en la sincronización."
+      security: [{sesion: []}]
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses: {'200': {description: "Orden CANCELADA", content: {application/json: {schema: {$ref: '#/components/schemas/OrdenPrecio'}}}}, '404': {description: "No existe"}, '409': {description: "Ya no se puede cancelar"}}
 components:
   schemas:
+    OrdenPrecio:
+      type: object
+      properties:
+        id: {type: string}
+        origen: {type: string, enum: [host, local]}
+        por: {type: string}
+        aplicar_en: {type: string, format: date-time, nullable: true, description: "Vacío = inmediata"}
+        estado: {type: string, enum: [RECIBIDA, PROGRAMADA, ENVIANDO, APLICADA, FALLIDA, CANCELADA]}
+        items: {type: array, items: {type: object, properties: {producto: {type: integer}, nombre: {type: string}, precio: {type: number}}}}
+        antes: {type: object, additionalProperties: {type: number}, description: "Precios que leyó el Fusion antes de cambiar (producto → precio)"}
+        despues: {type: object, additionalProperties: {type: number}, description: "Precios que leyó el Fusion al confirmar"}
+        intentos: {type: integer}
+        motivo: {type: string, description: "Por qué espera, se reintenta o falló"}
+        recibida: {type: string, format: date-time}
+        enviada: {type: string, format: date-time}
+        aplicada: {type: string, format: date-time}
+        atraso_seg: {type: integer, description: "Segundos después de su hora a que se aplicó (solo si hubo atraso)"}
     Venta:
       type: object
       properties:

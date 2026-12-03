@@ -56,6 +56,10 @@ type Conector interface {
 	Autorizar(dev int, monto float64, token string, bloquear bool, productos []int) error
 	Bloquear(dev, seq int) error
 	Limpiar(dev, seq int) error
+	// CambiarPrecios fija el precio vigente por producto (todo o nada). Precios lee los vigentes.
+	// SIN VERIFICAR contra el Fusion de Wayne: el POS siempre confirma leyendo Precios() después de cambiar.
+	CambiarPrecios(precios map[int]float64) error
+	Precios() (map[int]float64, error)
 	// Cancelar anula una autorización que nadie usó. ErrNoImplementado hasta que Wayne confirme el comando (pregunta 19).
 	Cancelar(dev int) error
 	Totales() ([]Totalizador, error)

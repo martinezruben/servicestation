@@ -36,6 +36,11 @@ type Config struct {
 	// Conectar abre la conexión con el Fusion; por defecto IFSF FDC.
 	Conectar          fcc.Conectar
 	ToleranciaVolumen float64
+	// Órdenes de precio: cada cuánto mira el planificador (5 s), cuántos intentos antes de FALLIDA (5)
+	// y la espera base entre intentos, que se duplica (10 s, tope 5 min).
+	PlanificadorCada  time.Duration
+	MaxIntentosPrecio int
+	EsperaPrecio      time.Duration
 	// cada cuánto se compara el estado local con el del Fusion (además de al conectar)
 	IntervaloReconciliacion time.Duration
 }
@@ -54,10 +59,27 @@ func Nuevo(cfg Config, alm *almacen.Almacen, log *slog.Logger) *Servicio {
 	if cfg.ToleranciaVolumen == 0 {
 		cfg.ToleranciaVolumen = 0.01
 	}
+	if cfg.PlanificadorCada == 0 {
+		cfg.PlanificadorCada = 5 * time.Second
+	}
+	if cfg.MaxIntentosPrecio == 0 {
+		cfg.MaxIntentosPrecio = 5
+	}
+	if cfg.EsperaPrecio == 0 {
+		cfg.EsperaPrecio = 10 * time.Second
+	}
 	if cfg.IntervaloReconciliacion == 0 {
 		cfg.IntervaloReconciliacion = time.Minute
 	}
 	s := &Servicio{cfg: cfg, alm: alm, log: log, bus: eventos.Nuevo(1000)}
+	var ultOrden sync.Map // id -> "estado|motivo": no repite un aviso idéntico
+	alm.ObservarOrden(func(o *almacen.OrdenPrecio) {
+		if prev, ok := ultOrden.Load(o.ID); ok && prev == o.Estado+"|"+o.Motivo {
+			return
+		}
+		ultOrden.Store(o.ID, o.Estado+"|"+o.Motivo)
+		s.bus.Publicar("precios.orden", "", OrdenEvento{o.ID, o.Estado, o.Motivo, o.AplicarEn})
+	})
 	alm.Observar(func(v *almacen.Venta) {
 		s.bus.Publicar("venta.estado", v.Operador, VentaEvento{v.ID, v.Cara, string(v.Estado), v.FormaPago, v.Monto, v.Volumen, v.Precio})
 	})
@@ -80,6 +102,7 @@ func (s *Servicio) Eventos() *eventos.Bus { return s.bus }
 
 // Arrancar mantiene la conexión con el Fusion (con espera creciente) y procesa sus eventos.
 func (s *Servicio) Arrancar(ctx context.Context) {
+	go s.planificarPrecios(ctx)
 	espera := time.Second
 	for ctx.Err() == nil {
 		c, err := s.conectar()(s.cfg.DirFCC, s.cfg.App, s.cfg.WS)
@@ -390,23 +413,6 @@ func (s *Servicio) Cancelar(id string) (*almacen.Venta, error) {
 func (s *Servicio) Listar(f almacen.Filtro) ([]*almacen.Venta, error) { return s.alm.Listar(f) }
 
 func (s *Servicio) Precios() ([]almacen.Precio, error) { return s.alm.Precios() }
-
-var ErrPrecio = errors.New("precio no válido")
-
-// FijarPrecio guarda el precio de lista del POS y avisa a terminales y panel.
-// No se envía al Fusion (ChangeFuelPrice sin verificar): el surtidor cobra el precio del Fusion.
-func (s *Servicio) FijarPrecio(producto int, nombre string, precio float64, por string) error {
-	if producto <= 0 || precio <= 0 || precio > 100000 || math.IsNaN(precio) || nombre == "" {
-		return ErrPrecio
-	}
-	if err := s.alm.FijarPrecio(producto, nombre, precio, por); err != nil {
-		return err
-	}
-	if lista, err := s.alm.Precios(); err == nil {
-		s.bus.Publicar("precios.actualizados", "", lista)
-	}
-	return nil
-}
 
 // Cara es un surtidor con su estado en el Fusion y si el POS puede venderle ahora.
 type Cara struct {

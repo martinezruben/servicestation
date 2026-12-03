@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -379,6 +380,57 @@ func (c *Cliente) Estados() (map[int]string, error) {
 	out := map[int]string{}
 	for _, d := range t.D {
 		out[atoiS(d.DeviceID)] = d.State
+	}
+	return out, nil
+}
+
+// CambiarPrecios envía ChangeFuelPrice con todos los productos juntos.
+// SIN VERIFICAR contra el Fusion de Wayne (nombre y forma del mensaje siguen mi lectura del estándar IFSF).
+func (c *Cliente) CambiarPrecios(precios map[int]float64) error {
+	prods := make([]int, 0, len(precios))
+	for p := range precios {
+		prods = append(prods, p)
+	}
+	sort.Ints(prods)
+	var b strings.Builder
+	b.WriteString("<FuelPrices>")
+	for _, p := range prods {
+		fmt.Fprintf(&b, `<Price ProductNo="%d" UnitPrice="%.3f"/>`, p, precios[p])
+	}
+	b.WriteString("</FuelPrices>")
+	return c.orden("ChangeFuelPrice", b.String())
+}
+
+type xmlPrecios struct {
+	P []struct {
+		ProductNo string `xml:"ProductNo,attr"`
+		UnitPrice string `xml:"UnitPrice,attr"`
+	} `xml:"FDCdata>FuelPrices>Price"`
+}
+
+// Precios lee el precio vigente por producto (GetFuelPrices, SIN VERIFICAR).
+func (c *Cliente) Precios() (map[int]float64, error) {
+	r, err := c.Peticion("GetFuelPrices", ``, 5*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	if r.Resultado != "Success" {
+		return nil, &ErrFCC{r.Resultado}
+	}
+	for _, k := range r.Codigos {
+		if k != "ERRCD_OK" {
+			return nil, &ErrFCC{k}
+		}
+	}
+	var t xmlPrecios
+	if err := xml.Unmarshal([]byte(strings.TrimPrefix(r.XML, `<?xml version="1.0" encoding="UTF-8" ?>`)), &t); err != nil {
+		return nil, err
+	}
+	out := map[int]float64{}
+	for _, p := range t.P {
+		var v float64
+		fmt.Sscanf(p.UnitPrice, "%f", &v)
+		out[atoiS(p.ProductNo)] = v
 	}
 	return out, nil
 }

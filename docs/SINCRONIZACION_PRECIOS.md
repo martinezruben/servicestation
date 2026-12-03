@@ -32,10 +32,24 @@ próxima sincronización** y **el POS decide si ya debe ejecutarlo o esperar a q
 | Cambio manual en la estación | `PUT /v1/precios/{producto}` (ya existe, permiso `precios.cambiar`) pasa a crear una orden inmediata de origen `local`, para estaciones sin host | Una sola ruta hacia el Fusion; todo cambio queda auditado. |
 | Auditoría | Cada orden guarda quién la creó (host o usuario), cuándo se recibió, envió y aplicó, y la lectura de precios antes y después | Los precios son dinero. |
 
+## Estado de la implementación (lado del POS)
+Hecho y probado contra el simulador: tabla `ordenes_precio`, planificador, aplicación con verificación, reintentos con espera
+creciente, cancelación, auditoría (`antes`/`despues`), eventos `precios.orden` y `precios.actualizados`, y los endpoints
+`/v1/precios/ordenes` (el cambio manual `PUT /v1/precios/{producto}` crea una orden `local` inmediata).
+- El POS lee los precios del Fusion antes y después, y solo da la orden por APLICADA si coinciden. Un rechazo permanente
+  (`ERRCD_BADPROD`, `ERRCD_BADVAL`) o un protocolo sin esta función la deja FALLIDA de inmediato; lo demás se reintenta
+  (`MaxIntentosPrecio`, `EsperaPrecio`). Sin Fusion conectado la orden espera y no gasta intentos.
+- Las órdenes se procesan en orden de hora; una orden que espera un reintento detiene a las siguientes, para que dos cambios
+  del mismo producto nunca se crucen.
+- Una orden que quedó ENVIANDO cuando el POS cayó se retoma al arrancar.
+- **Los mensajes `ChangeFuelPrice` y `GetFuelPrices` del simulador y del cliente FDC son mi suposición del estándar IFSF, SIN
+  VERIFICAR contra el Fusion de Wayne.** El Router devuelve "no implementado". Probar en el laboratorio antes de confiar.
+- Pendiente: la autenticación del host (hoy una sesión con permiso `precios.cambiar`), el intervalo y el cliente de
+  sincronización con el host, y la política con ventas en curso (hoy solo se avisa en el log; pregunta 24).
+
 ## Qué falta para construirlo
 - **Formato de cambio de precio en el Fusion (sin verificar).** FDC: `ChangeFuelPrice` / `GetModeTable`; Router: `REQ_PRICES_SET_NEW_PRICE_CHANGE`. El simulador seguiría el estándar IFSF y Wayne ya se desvió en otros mensajes: hay que probarlo en el laboratorio (Ruben) o con la respuesta de Wayne (pregunta 11 y nuevas abajo).
-- `Conector.CambiarPrecio` y `Conector.Precios` (lectura para verificar), hoy inexistentes; arrancan como `ErrNoImplementado`.
-- Tabla `ordenes_precio` y planificador en el POS; endpoints para el host (`POST /v1/precios/ordenes`, `GET`, `DELETE` para cancelar).
+- Verificar `ChangeFuelPrice` / `GetFuelPrices` (o los del Router) contra el Fusion.
 - **Host maestro** (no existe aún): las pantallas y la cola de órdenes. El contrato POS ↔ host se define en `contratos/` antes de construirlo, incluido el intervalo de sincronización y cómo el POS pide órdenes nuevas y reporta resultados (cola de salida).
 
 ## Preguntas nuevas para Wayne
