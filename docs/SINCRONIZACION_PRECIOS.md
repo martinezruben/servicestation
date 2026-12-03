@@ -42,7 +42,7 @@ creciente, cancelación, auditoría (`antes`/`despues`), eventos `precios.orden`
 - Las órdenes se procesan en orden de hora; una orden que espera un reintento detiene a las siguientes, para que dos cambios
   del mismo producto nunca se crucen.
 - Una orden que quedó ENVIANDO cuando el POS cayó se retoma al arrancar.
-- **Lectura de precios verificada (3 dic 2026):** `GetFuelPrices` no existe; el POS lee con `GetDSPConfiguration` (precio por surtidor y modo; si un producto difiere entre surtidores el POS lo trata como error). **`ChangeFuelPrice` sigue siendo suposición SIN VERIFICAR**; la sonda v7 prueba varias formas. El Router devuelve "no implementado". Probar en el laboratorio antes de confiar.
+- **Lectura de precios verificada (3 dic 2026):** `GetFuelPrices` no existe; el POS lee con `GetDSPConfiguration` (precio por surtidor y modo; si un producto difiere entre surtidores el POS lo trata como error). **`ChangeFuelPrice` existe en el Fusion pero su cuerpo sigue desconocido**: la sonda v7 (3 dic 2026) probó 3 formas y todas dieron ValidationError; `ChangeProductPrice` no existe. Se necesita el XSD del mensaje. El Router devuelve "no implementado". Probar en el laboratorio antes de confiar.
 - **Cliente de sincronización hecho** (`pos/internal/sincronizacion`, contrato en `contratos/sync-host.md`): el POS llama al host
   cada 30 s (ajustable por el host), baja órdenes y cancelaciones, y reporta resultados hasta que el host los confirma.
   Autenticación: clave de estación en `Authorization: Bearer`, HTTPS obligatorio salvo localhost. Probado con un host simulado
