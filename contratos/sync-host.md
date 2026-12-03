@@ -78,7 +78,7 @@ Un cambio "inmediato" llega, como máximo, un intervalo después de que el host 
 - **BOS (host maestro)**: ejecuta el **cierre de día**. Cuando todos los turnos del día de la estación están en el BOS y confirmados (`ack_turnos`), y no hay `turnos_abiertos` de esa estación, el BOS puede cerrar el día. La fecha operativa de un turno la decide el BOS con `abierto`/`cerrado` (zona de la estación: America/Santo_Domingo, UTC−4 sin horario de verano). Si una estación tiene un turno abierto o un cierre pendiente de llegar, el día de esa estación no se cierra.
 - El simulador (`bin/sim-host`) solo guarda los turnos y los confirma; el cierre de día no está simulado.
 
-## Usuarios, roles y claves (DISEÑO, aún no implementado)
+## Usuarios, roles, terminales y claves (DISEÑO confirmado, implementación por etapas)
 El BOS administra usuarios, roles y PIN; el POS los aplica (`docs/USUARIOS_BOS.md`, `contratos/permisos.md`). Campos nuevos en `/v1/sync`:
 
 **Solicitud**: `"catalogo_permisos": 1`, `"cursor_usuarios": "42"`, y los cambios de PIN hechos en el POS, hasta el `ack_pin`:
@@ -95,11 +95,18 @@ El BOS administra usuarios, roles y PIN; el POS los aplica (`docs/USUARIOS_BOS.m
 "cursor_usuarios": "43",
 "ack_pin": [{"usuario_id": "u-17", "version": 4, "aceptado": true}]
 ```
-- Solo se envían los usuarios que pueden entrar a esa estación; `permisos` ya viene resuelto para ella.
+- Solo se envían los usuarios que pueden entrar a esa estación; `permisos` ya viene resuelto (roles únicos en toda la cadena).
 - `pin.idx` = `HMAC-SHA256(secreto_de_la_cadena, PIN)` en hexadecimal; el PIN nunca viaja. `version` sube con cada reset o cambio.
 - `activo: false` cierra las sesiones del usuario en el POS.
 - `ack_pin.aceptado: false` (la versión base ya no es vigente, o el PIN lo usa otro usuario): el POS descarta su cambio o pide uno nuevo.
 - Todo es idempotente por `id` + `version`.
+
+**Terminales** (las registra el BOS; la clave se genera en el BOS y se muestra una sola vez): en la respuesta, junto a los usuarios:
+```json
+"terminales": [{"id": "t-2", "nombre": "Pista 1", "tipo": "pista", "activa": true, "clave_hash": "<sha256 hex>", "version": 1}],
+"cursor_terminales": "5"
+```
+y en la solicitud `"cursor_terminales": "5"`. Solo viaja el hash de la clave. Desactivar una terminal cierra sus sesiones. El bloqueo por intentos fallidos es local de cada POS.
 
 ## Pendiente
 Registro de la estación y rotación de claves en el host, mTLS, directorio de usuarios (nombre del operador), y ventas cerradas.

@@ -1,6 +1,6 @@
 # Usuarios, roles y claves: el BOS manda, el POS aplica
 
-**Estado: diseño para confirmar.** Nada de esto está implementado; hoy el POS administra sus propios usuarios (`docs/PERFILES_Y_ACCESO.md`), que pasa a ser el *modo autónomo*.
+**Estado: diseño confirmado por Ruben (3 dic 2026); implementación por etapas** (ver "Plan por PR"). Hoy el POS administra sus propios usuarios (`docs/PERFILES_Y_ACCESO.md`), que pasa a ser el *modo autónomo*.
 
 ## Principio
 - El **BOS** es dueño de usuarios, roles, permisos (RBAC) y claves (PIN). Todo se define allá.
@@ -17,12 +17,12 @@
 | PIN: reset | BOS | llega como verificador (`pin_idx`), nunca el PIN |
 | PIN: cambio | POS (el usuario) | sube al BOS como verificador nuevo |
 | Catálogo de permisos (los códigos que existen) | el código (POS/app) | se publica en `contratos/permisos.md` para que el BOS arme los roles |
-| Terminales (dispositivos de pista/caja/panel) | POS (hoy) | **por decidir** |
+| Terminales (dispositivos de pista/caja/panel): alta, baja, clave | BOS | copia de solo lectura con el hash de la clave; el bloqueo por intentos fallidos sigue siendo local |
 | Sesiones, bloqueo por intentos, auditoría de accesos | POS | local; la auditoría sube al BOS (fase posterior) |
 
 ## Permisos y roles
 - Los permisos son códigos fijos (`venta.crear`, `turnos.asignar`, `huerfanas.resolver`, …). Los define el producto, no el BOS: cada código gobierna una función que existe en el POS. El BOS **combina** códigos en roles y asigna roles a usuarios (por estación si hace falta).
-- El BOS calcula los **permisos efectivos** de cada usuario para esa estación y envía la lista resuelta. El POS no necesita saber de roles: solo `permisos[]` y el nombre del rol para mostrar.
+- Los **roles son únicos en toda la cadena** (un usuario tiene el mismo rol en todas las estaciones donde entra). El BOS calcula los **permisos efectivos** de cada usuario y envía la lista resuelta. El POS no necesita saber de roles: solo `permisos[]` y el nombre del rol para mostrar.
 - Un código que el POS no conoce se ignora (permite versiones distintas entre BOS y POS). El POS informa al BOS la versión de su catálogo en cada sync.
 - La jerarquía "nadie administra a un perfil igual o superior" pasa al BOS: es quien administra usuarios.
 
@@ -42,30 +42,30 @@ Propuesta:
 - Primera sincronización: sin usuarios no se entra. Ver "Arranque" abajo.
 
 ## Sin enlace al BOS
-- El POS sigue operando con la **última copia** de usuarios y permisos. Una baja o un reset en el BOS se aplica en cuanto vuelve el enlace (30 s por defecto).
+- El POS sigue operando con la **última copia** de usuarios, permisos y terminales, **sin límite de antigüedad** (decisión: la estación nunca debe pararse por un corte del enlace). Una baja o un reset en el BOS se aplica en cuanto vuelve el enlace (30 s por defecto); mientras tanto, un usuario dado de baja en el BOS puede seguir entrando. Es un riesgo aceptado.
 - Un PIN cambiado en el POS sin enlace funciona localmente y sube cuando vuelva.
-- **Por decidir**: ¿límite de antigüedad de la copia? (p. ej. si hace más de N horas que no hay enlace, solo gerentes entran, o se bloquea).
 
-## Arranque y emergencia
-- **Modo autónomo** (sin `-host-url`): igual que hoy; `pos admin primer-gerente` y la administración local de usuarios.
-- **Modo BOS** (con `-host-url`): la API local de usuarios (`POST/PATCH /v1/usuarios`, reinicio de PIN) responde 403 `GESTIONADO_POR_BOS`. Solo queda local el cambio del propio PIN (`POST /v1/sesion/pin`).
-- Los usuarios locales previos se **desactivan** al primer sync exitoso: no debe quedar una puerta trasera fuera del BOS.
-- **Emergencia (propuesta)**: `pos admin gerente-emergencia`, solo con acceso al servidor del POS, crea un gerente local temporal (8 h), auditado y reportado al BOS.
+## Arranque
+- **Modo autónomo** (sin `-host-url`): igual que hoy; `pos admin primer-gerente`, `pos admin nueva-terminal` y la administración local de usuarios y terminales.
+- **Modo BOS** (con `-host-url`): la API local de usuarios y terminales (`POST/PATCH /v1/usuarios`, `/v1/terminales`, reinicio de PIN) responde 403 `GESTIONADO_POR_BOS`. Solo quedan locales el cambio del propio PIN (`POST /v1/sesion/pin`) y el desbloqueo de una terminal por intentos fallidos.
+- Un POS nuevo en modo BOS **no deja entrar a nadie hasta su primera sincronización** con usuarios y terminales. No hay gerente de emergencia local (decisión).
+- Los usuarios y terminales locales previos se **desactivan** al primer sync exitoso: no debe quedar una puerta trasera fuera del BOS.
 
 ## Migración desde el POS actual
 Se agrega `origen` (`local` | `bos`) y `version` a `usuarios`, los permisos pasan de la tabla fija `Perfil → []Permiso` a una lista por usuario (el modo autónomo conserva los tres perfiles como roles de fábrica) y el índice del PIN usa el secreto de la cadena cuando el POS está en modo BOS (los PIN locales existentes dejan de valer: el BOS los resetea).
 
 ## Plan por PR
-1. Este documento + contrato (`sync-host.md`, `permisos.md`).
+1. Este documento + contrato (`sync-host.md`, `permisos.md`) — hecho.
 2. POS: permisos por usuario (roles de fábrica en modo autónomo) sin cambiar el comportamiento.
 3. POS: usuarios sincronizados desde el BOS, modo BOS, bajas cierran sesiones.
 4. POS: PIN común, cambio sube con versión, conflictos.
-5. Simulador del host: alta de usuarios/roles y reset de PIN (para probar todo lo anterior).
-6. Emergencia y auditoría hacia el BOS.
+5. POS: terminales sincronizadas desde el BOS.
+6. Simulador del host: alta de usuarios/roles/terminales y reset de PIN (para probar todo lo anterior).
+7. Auditoría de accesos hacia el BOS.
 
-## Decisiones por confirmar
-1. ¿PIN común con secreto de la cadena (propuesto), o prefieres otro esquema?
-2. ¿Los **terminales** también los registra el BOS, o siguen siendo locales?
-3. ¿Límite de antigüedad de la copia sin enlace? ¿Cuál?
-4. ¿Roles por estación (un usuario es gerente en una y operario en otra) o un rol único en toda la cadena?
-5. ¿Gerente de emergencia local, como se propone?
+## Decisiones (Ruben, 3 dic 2026)
+1. PIN común con el secreto de la cadena: **sí**.
+2. Terminales registradas por el BOS: **sí**.
+3. Límite de antigüedad de la copia sin enlace: **no**.
+4. Roles: **únicos** en toda la cadena.
+5. Gerente de emergencia local: **no**.
