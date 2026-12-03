@@ -233,15 +233,62 @@ function vistaTablero(main) {
   const zona = h('div'); const venActivas = h('div'); const ctx = h('aside', { class: 'contexto', 'aria-label': 'Detalle de la cara' });
   const izq = h('div', { class: 'col-caras' }, h('h1', null, 'Caras'), h('div', { class: 'leyenda' }, LEYENDA.map(l => h('span', { class: l[1] }, l[0]))), zona, h('h2', null, 'Ventas en curso'), venActivas);
   main.append(h('div', { class: 'tablero' }, izq, ctx));
-  let caras = [], sel = S.caraSel || 0, hist = [], porCobrar = new Set();
+  let caras = [], sel = S.caraSel || 0, hist = [], porCobrar = new Set(), ultimaFirma = '';
   const FIN = ['CERRADA', 'CANCELADA', 'FALLIDA'];
   const dato = (k, v) => h('div', { class: 'dato-ctx' }, h('div', { class: 'k' }, k), h('div', { class: 'v' }, v));
+  // ---- acciones (usan la API de ventas; el turno y los permisos los valida el POS) ----
+  const accion = { monto: 1000, pago: 'efectivo', libre: '', reqId: null, msg: null, trabajando: false };
+  const nuevoId = () => (crypto.randomUUID ? crypto.randomUUID() : 'p-' + Date.now() + '-' + Math.random().toString(16).slice(2));
+  async function ejecutar(fn) {
+    if (accion.trabajando) return;
+    accion.trabajando = true; accion.msg = null; pintarContexto();
+    const r = await fn();
+    accion.trabajando = false;
+    accion.msg = r.ok ? { k: 'ok-banda', t: 'Hecho.' } : { k: 'error-banda', t: msgError(r) };
+    if (r.ok) accion.reqId = null;
+    await leerTablero();
+  }
+  const chipSel = (txt, activo, f) => h('button', { type: 'button', class: 'opcion' + (activo ? ' on' : ''), 'aria-pressed': activo ? 'true' : 'false', onclick: f }, txt);
+  function accionesCara(c, activas) {
+    const partes = [];
+    const puedeCrear = tiene('venta.crear'), puedeCobrar = tiene('venta.cobrar');
+    if (puedeCrear && c.disponible) {
+      const monto = accion.libre !== '' ? Number(accion.libre) : accion.monto;
+      const valido = monto > 0 && monto <= 100000;
+      const campo = h('input', { type: 'number', min: 1, max: 100000, placeholder: 'Otro monto', value: accion.libre, 'aria-label': 'Otro monto en pesos',
+        oninput: e => { accion.libre = e.target.value; const m = Number(accion.libre || accion.monto); const ok = m > 0 && m <= 100000; boton.disabled = !ok || accion.trabajando; boton.textContent = 'Autorizar RD$ ' + fmtDinero(ok ? m : 0) + ' · ' + accion.pago; } });
+      const boton = h('button', { class: 'btn primario', type: 'button', disabled: !valido || accion.trabajando,
+        onclick: () => { if (!accion.reqId) accion.reqId = nuevoId(); const m = accion.libre !== '' ? Number(accion.libre) : accion.monto;
+          ejecutar(() => api('POST', '/ventas', { request_id: accion.reqId, cara: c.cara, forma_pago: accion.pago, monto: m })); } },
+        'Autorizar RD$ ' + fmtDinero(valido ? monto : 0) + ' · ' + accion.pago);
+      partes.push(h('div', { class: 'accion' }, h('div', { class: 'k' }, 'Preautorizar'),
+        h('div', { class: 'opciones' }, [500, 1000, 2000, 5000].map(m => chipSel('RD$ ' + m.toLocaleString('es-DO'), accion.libre === '' && accion.monto === m, () => { accion.monto = m; accion.libre = ''; pintarContexto(); })), campo),
+        h('div', { class: 'opciones' }, ['efectivo', 'tarjeta', 'credito', 'flota'].map(p => chipSel(p === 'credito' ? 'crédito' : p, accion.pago === p, () => { accion.pago = p; pintarContexto(); }))),
+        boton));
+    }
+    if (puedeCobrar) for (const v of activas.filter(x => x.estado === 'COLGADA')) {
+      partes.push(h('div', { class: 'accion' }, h('div', { class: 'k' }, 'Cobrar venta'),
+        h('button', { class: 'btn primario', type: 'button', disabled: accion.trabajando, onclick: () => ejecutar(() => api('POST', '/ventas/' + v.id + '/cobro')) },
+          'Cobrar RD$ ' + fmtDinero(v.monto) + ' · ' + (v.forma_pago || ''))));
+    }
+    if (puedeCrear) for (const v of activas.filter(x => ['AUTORIZADA', 'ABIERTA'].includes(x.estado))) {
+      partes.push(h('div', { class: 'accion' }, h('button', { class: 'btn peligro', type: 'button', disabled: accion.trabajando,
+        onclick: () => ejecutar(() => api('DELETE', '/ventas/' + v.id)) }, 'Detener venta (cancelar autorización)')));
+    }
+    if (accion.msg) partes.push(banda(accion.msg.k, accion.msg.t));
+    partes.push(h('p', { class: 'nota' }, 'Hold, bloquear cara y reimprimir se activan cuando el Fusion confirme esos comandos y exista la impresión.'));
+    return h('div', { class: 'acciones' }, partes);
+  }
   function pintarContexto() {
     const c = caras.find(x => x.cara === sel);
-    if (!c) { ctx.replaceChildren(vacio('Elige una cara para ver su venta.')); return; }
+    if (!c) { ultimaFirma = ''; ctx.replaceChildren(vacio('Elige una cara para ver su venta.')); return; }
     const i = infoCara(c, porCobrar);
     const act = hist.find(v => !FIN.includes(v.estado));
     const resto = hist.filter(v => v !== act).slice(0, 5);
+    // no repintar si nada cambió: así no se pierde el foco ni lo que el usuario escribe en "Otro monto"
+    const firma = JSON.stringify([c, act, resto, hist.map(v => v.id + v.estado), accion.monto, accion.pago, accion.trabajando, accion.msg, porCobrar.has(c.cara)]);
+    if (firma === ultimaFirma) return;
+    ultimaFirma = firma;
     ctx.replaceChildren(
       h('div', { class: 'ctx-cab' }, h('div', { class: 'ctx-titulo' }, 'Cara ' + String(c.cara).padStart(2, '0')), h('span', { class: 'est ' + i.k }, i.t),
         h('button', { class: 'btn', type: 'button', 'aria-label': 'Cerrar detalle', onclick: () => { sel = S.caraSel = 0; pintarCaras(); pintarContexto(); } }, '✕')),
@@ -252,6 +299,7 @@ function vistaTablero(main) {
         h('div', { class: 'ctx-datos' }, dato('Pago', act.forma_pago || '—'), dato('Lectura inicial', fmtVol(act.lectura_inicial)), dato('Lectura actual', act.lectura_final ? fmtVol(act.lectura_final) : '—')),
         act.anomalia && banda('aviso-banda', act.anomalia))
         : h('div', { class: 'venta-act libre' }, h('div', { class: 'k' }, 'Sin venta en curso')),
+      accionesCara(c, hist.filter(v => !FIN.includes(v.estado))),
       h('h2', null, 'Últimas ventas · Cara ' + String(c.cara).padStart(2, '0')),
       resto.length ? h('ul', { class: 'hist' }, resto.map(v => h('li', null,
         h('span', { class: 'chip ' + (v.estado === 'CERRADA' ? 'ok' : v.estado === 'FALLIDA' ? 'error' : 'inactivo') }, v.estado),
@@ -262,7 +310,7 @@ function vistaTablero(main) {
     zona.replaceChildren(h('div', { class: 'caras' }, caras.map(x => {
       const i = infoCara(x, porCobrar);
       return h('button', { type: 'button', class: 'cara ' + i.k + (x.cara === sel ? ' elegida' : ''), 'aria-pressed': x.cara === sel ? 'true' : 'false', 'aria-label': 'Cara ' + x.cara + ', ' + i.t,
-        onclick: () => { sel = S.caraSel = x.cara; hist = []; pintarCaras(); pintarContexto(); } },
+        onclick: () => { sel = S.caraSel = x.cara; hist = []; accion.msg = null; accion.libre = ''; accion.reqId = null; pintarCaras(); pintarContexto(); } },
         h('div', { class: 'cabeza' }, h('div', { class: 'num' }, String(x.cara).padStart(2, '0')), h('div', { class: 'est' }, i.t)),
         h('div', { class: 'grande' }, i.k === 'cobrar' ? 'Cobrar' : x.ocupada ? 'Venta activa' : 'Lista'));
     })));
