@@ -132,11 +132,11 @@ async function iniciar() {
 
 // ---------- marco ----------
 const VISTAS = [
-  { id: 'tablero', titulo: 'Tablero', ver: () => true, f: vistaTablero },
-  { id: 'ventas', titulo: 'Ventas', ver: () => true, f: vistaVentas },
-  { id: 'turnos', titulo: 'Turnos', ver: () => true, f: vistaTurnos },
-  { id: 'precios', titulo: 'Precios', ver: () => true, f: vistaPrecios },
-  { id: 'accesos', titulo: 'Accesos', ver: () => tiene('usuarios.ver') || tiene('terminales.ver'), f: vistaAccesos },
+  { id: 'tablero', ico: '▦', titulo: 'Tablero', ver: () => true, f: vistaTablero },
+  { id: 'ventas', ico: '☰', titulo: 'Ventas', ver: () => true, f: vistaVentas },
+  { id: 'turnos', ico: '◔', titulo: 'Turnos', ver: () => true, f: vistaTurnos },
+  { id: 'precios', ico: '$', titulo: 'Precios', ver: () => true, f: vistaPrecios },
+  { id: 'accesos', ico: '⚿', titulo: 'Accesos', ver: () => tiene('usuarios.ver') || tiene('terminales.ver'), f: vistaAccesos },
 ];
 
 let estadoPOS = null;
@@ -144,16 +144,21 @@ function armarMarco() {
   const chipFusion = h('span', { class: 'chip inactivo', id: 'chip-fusion' }, 'Fusion…');
   const chipBOS = h('span', { class: 'chip info', id: 'chip-bos', hidden: true }, 'Modo BOS');
   const main = h('main', { class: 'contenedor', id: 'vista' });
-  const tabs = h('nav', { class: 'tabs', 'aria-label': 'Secciones' });
-  const pintarTabs = () => tabs.replaceChildren(...VISTAS.filter(v => v.ver()).map(v =>
-    h('button', { type: 'button', 'aria-current': S.vista === v.id ? 'page' : false, onclick: () => { S.vista = v.id; pintarTabs(); abrirVista(); } }, v.titulo)));
+  const riel = h('nav', { class: 'riel glass', 'aria-label': 'Secciones' });
+  const pintarTabs = () => riel.replaceChildren(...VISTAS.filter(v => v.ver()).map(v =>
+    h('button', { type: 'button', 'aria-current': S.vista === v.id ? 'page' : false, onclick: () => { S.vista = v.id; pintarTabs(); abrirVista(); } },
+      h('span', { class: 'ico', 'aria-hidden': 'true' }, v.ico), v.titulo)));
   pintarTabs();
+  const reloj = h('span', { class: 'reloj' }, '');
+  const tic = () => { reloj.textContent = new Date().toLocaleTimeString('es-DO', { timeZone: 'America/Santo_Domingo', hour: '2-digit', minute: '2-digit', hour12: false }); };
+  tic(); setInterval(tic, 15000);
   app.replaceChildren(
     h('header', { class: 'barra' }, h('div', { class: 'fila' },
-      h('span', { class: 'marca' }, 'Panel de estación'), tabs, h('span', { class: 'espacio' }), chipBOS, chipFusion,
-      h('span', null, S.sesion.usuario.nombre), h('span', { class: 'chip inactivo' }, S.sesion.usuario.perfil),
+      h('span', { class: 'logo', 'aria-hidden': 'true' }, '⛽'),
+      h('span', { class: 'marca' }, 'Panel de estación', h('small', null, S.sesion.usuario.nombre + ' · ' + S.sesion.usuario.perfil)),
+      h('span', { class: 'espacio' }), chipBOS, chipFusion, reloj,
       h('button', { class: 'btn', type: 'button', onclick: async () => { await api('DELETE', '/sesion'); salir(true); } }, 'Salir'))),
-    main);
+    h('div', { class: 'estructura' }, riel, main));
   async function sondearEstado() {
     const r = await api('GET', '/estado');
     if (!r.ok) return;
@@ -178,18 +183,19 @@ const banda = (clase, t) => h('div', { class: clase, role: 'status' }, t);
 // ---------- tablero ----------
 function infoCara(c) {
   const e = String(c.estado || '').toUpperCase();
-  if (/FUELLING|STARTED|STARTING/.test(e)) return { t: 'Despachando', k: 'info', viva: true };
-  if (/AUTHORI[SZ]ED/.test(e)) return { t: 'Autorizada', k: 'info' };
-  if (/CALLING|REQUESTED|CONSENT/.test(e)) return { t: 'Manguera arriba', k: 'aviso' };
-  if (/SUSPENDED|PAUSED/.test(e)) return { t: 'En pausa', k: 'aviso' };
-  if (/READY|IDLE/.test(e)) return { t: 'Libre', k: 'ok' };
-  if (/CLOSED/.test(e)) return { t: 'Cerrada', k: 'inactivo' };
-  if (/ERROR|INOPERATIVE|OFFLINE/.test(e)) return { t: 'Sin respuesta', k: 'error' };
-  return { t: c.estado || '—', k: 'inactivo' };
+  if (/FUELLING|STARTED|STARTING/.test(e)) return { t: 'Despachando', k: 'despachando' };
+  if (/AUTHORI[SZ]ED/.test(e)) return { t: 'Autorizada', k: 'autorizada' };
+  if (/CALLING|REQUESTED|CONSENT/.test(e)) return { t: 'Llamando', k: 'llamando' };
+  if (/SUSPENDED|PAUSED/.test(e)) return { t: 'En pausa', k: 'pausa' };
+  if (/READY|IDLE/.test(e)) return c.ocupada ? { t: 'Por cobrar', k: 'cobrar' } : { t: 'Libre', k: 'libre' };
+  if (/CLOSED/.test(e)) return { t: 'Bloqueada', k: 'bloqueada' };
+  if (/ERROR|INOPERATIVE|OFFLINE/.test(e)) return { t: 'Sin comunicación', k: 'sin' };
+  return { t: c.estado || '—', k: 'sin' };
 }
+const LEYENDA = [['Libre', 'libre'], ['Llamando', 'llamando'], ['Autorizada', 'autorizada'], ['Despachando', 'despachando'], ['En pausa', 'pausa'], ['Por cobrar', 'cobrar'], ['Bloqueada', 'bloqueada'], ['Sin comunicación', 'sin']];
 function vistaTablero(main) {
   const zona = h('div'); const venActivas = h('div');
-  main.append(h('h1', null, 'Caras'), zona, h('h2', null, 'Ventas en curso'), venActivas);
+  main.append(h('h1', null, 'Caras'), h('div', { class: 'leyenda' }, LEYENDA.map(l => h('span', { class: l[1] }, l[0]))), zona, h('h2', null, 'Ventas en curso'), venActivas);
   refrescar(async () => {
     const [c, v] = await Promise.all([api('GET', '/caras'), api('GET', '/ventas?limite=100')]);
     if (!c.ok) {
@@ -199,8 +205,9 @@ function vistaTablero(main) {
     } else {
       zona.replaceChildren(h('div', { class: 'caras' }, c.data.caras.map(x => {
         const i = infoCara(x);
-        return h('div', { class: 'cara ' + i.k + (i.viva ? ' despachando' : '') },
-          h('div', { class: 'num' }, x.cara), h('div', { class: 'est' }, i.t), x.ocupada && h('div', { class: 'sub' }, 'venta activa'));
+        return h('div', { class: 'cara ' + i.k },
+          h('div', { class: 'cabeza' }, h('div', { class: 'num' }, String(x.cara).padStart(2, '0')), h('div', { class: 'est' }, i.t)),
+          h('div', { class: 'grande' }, x.ocupada ? 'Venta activa' : 'Lista'));
       })));
     }
     if (v.ok) {
