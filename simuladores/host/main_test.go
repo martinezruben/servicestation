@@ -186,3 +186,39 @@ func TestSyncEntregaTerminalesPorCursor(t *testing.T) {
 		t.Fatalf("sin modo BOS no hay terminales: %v", m)
 	}
 }
+
+func TestSyncGuardaAuditoriaSinDuplicarYConfirmaElUltimo(t *testing.T) {
+	srv := httptest.NewServer(nuevo("k", "EST01", 30))
+	defer srv.Close()
+	llamar := func(path, body string) map[string]any {
+		req, _ := http.NewRequest("POST", srv.URL+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer k")
+		r, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Body.Close()
+		var m map[string]any
+		json.NewDecoder(r.Body).Decode(&m)
+		return m
+	}
+	lote := `[{"id":1,"ts":"t","accion":"LOGIN"},{"id":2,"ts":"t","accion":"PIN_CAMBIADO"}]`
+	m := llamar("/v1/sync", `{"estacion":"EST01","catalogo_permisos":1,"auditoria":`+lote+`}`)
+	if m["ack_auditoria"] != float64(2) {
+		t.Fatalf("ack: %v", m)
+	}
+	llamar("/v1/sync", `{"estacion":"EST01","catalogo_permisos":1,"auditoria":`+lote+`}`) // reenvío
+	req, _ := http.NewRequest("GET", srv.URL+"/admin/estado", nil)
+	r, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Body.Close()
+	var est struct {
+		Auditoria []any `json:"auditoria"`
+	}
+	json.NewDecoder(r.Body).Decode(&est)
+	if len(est.Auditoria) != 2 {
+		t.Fatalf("sin duplicar: %d", len(est.Auditoria))
+	}
+}

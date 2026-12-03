@@ -47,6 +47,9 @@ type host struct {
 	// directorio de usuarios del BOS simulado: perfiles y usuarios con número de secuencia (cursor)
 	perfiles, usuarios, terminales []item
 	rechazosDir                    json.RawMessage
+	auditoria                      []json.RawMessage // eventos de acceso recibidos (dedupe por id)
+	auditoriaIDs                   map[int64]bool
+	ackAuditoria                   int64
 }
 
 type item struct {
@@ -88,6 +91,7 @@ func (h *host) sync(w http.ResponseWriter, r *http.Request) {
 		CursorPerfiles   string            `json:"cursor_perfiles"`
 		CursorUsuarios   string            `json:"cursor_usuarios"`
 		CursorTerminales string            `json:"cursor_terminales"`
+		Auditoria        []json.RawMessage `json:"auditoria"`
 		Rechazos         json.RawMessage   `json:"directorio_rechazos"`
 		CambiosPIN       []struct {
 			UsuarioID   string `json:"usuario_id"`
@@ -138,6 +142,23 @@ func (h *host) sync(w http.ResponseWriter, r *http.Request) {
 	h.abiertos = s.TurnosAbiertos
 	resp := map[string]any{}
 	if s.CatalogoPermisos > 0 { // el POS está en modo BOS: pide el directorio
+		// auditoría de accesos: se guarda por id (repetir no duplica) y se confirma hasta el último recibido
+		for _, raw := range s.Auditoria {
+			var e struct {
+				ID int64 `json:"id"`
+			}
+			if json.Unmarshal(raw, &e) != nil || e.ID <= 0 {
+				continue
+			}
+			if !h.auditoriaIDs[e.ID] {
+				h.auditoriaIDs[e.ID] = true
+				h.auditoria = append(h.auditoria, raw)
+			}
+			if e.ID > h.ackAuditoria {
+				h.ackAuditoria = e.ID
+			}
+		}
+		resp["ack_auditoria"] = h.ackAuditoria
 		// cambios de PIN hechos en el POS: se aceptan solo si parten de la versión vigente (si no, el BOS gana)
 		acks := []map[string]any{}
 		for _, cp := range s.CambiosPIN {
@@ -210,7 +231,7 @@ func (h *host) admin(w http.ResponseWriter, r *http.Request) {
 		for _, id := range h.ordenTurnos {
 			cerrados = append(cerrados, h.turnos[id])
 		}
-		json.NewEncoder(w).Encode(map[string]any{"ordenes": h.ordenes, "turnos_cerrados": cerrados, "turnos_abiertos": h.abiertos, "directorio_rechazos": h.rechazosDir,
+		json.NewEncoder(w).Encode(map[string]any{"ordenes": h.ordenes, "turnos_cerrados": cerrados, "turnos_abiertos": h.abiertos, "directorio_rechazos": h.rechazosDir, "auditoria": h.auditoria,
 			"ultima_solicitud": h.ultimaSol, "hace_seg": int(time.Since(h.ultimaVez).Seconds())})
 	default:
 		http.NotFound(w, r)
@@ -218,7 +239,7 @@ func (h *host) admin(w http.ResponseWriter, r *http.Request) {
 }
 
 func nuevo(clave, estacion string, intervalo int) http.Handler {
-	h := &host{clave: clave, estacion: estacion, intervalo: intervalo, turnos: map[string]json.RawMessage{}}
+	h := &host{clave: clave, estacion: estacion, intervalo: intervalo, turnos: map[string]json.RawMessage{}, auditoriaIDs: map[int64]bool{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/sync", h.sync)
 	mux.HandleFunc("/admin/", h.admin)

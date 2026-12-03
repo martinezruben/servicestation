@@ -271,3 +271,33 @@ func (s *Servicio) UsarSecretoCadena(secreto []byte) error {
 	s.secreto = append([]byte(nil), secreto...)
 	return nil
 }
+
+// EventoAcceso: una fila de la bitácora de accesos (login, fallos, bloqueos, altas, cambios de PIN…). Nunca lleva PIN
+// ni claves. El id es el de la base local: junto con la estación identifica el evento en el BOS (idempotente).
+type EventoAcceso struct {
+	ID         int64  `json:"id"`
+	TS         string `json:"ts"`
+	TerminalID string `json:"terminal_id,omitempty"`
+	UsuarioID  string `json:"usuario_id,omitempty"`
+	ActorID    string `json:"actor_id,omitempty"`
+	Accion     string `json:"accion"`
+	Detalle    string `json:"detalle,omitempty"`
+}
+
+// Auditoria devuelve hasta `limite` eventos con id mayor a `desde`, en orden.
+func (s *Servicio) Auditoria(desde int64, limite int) ([]EventoAcceso, error) {
+	rows, err := s.db.Query(`SELECT id,ts,terminal_id,usuario_id,actor_id,accion,detalle FROM accesos WHERE id>? ORDER BY id LIMIT ?`, desde, limite)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []EventoAcceso{}
+	for rows.Next() {
+		var e EventoAcceso
+		if err := rows.Scan(&e.ID, &e.TS, &e.TerminalID, &e.UsuarioID, &e.ActorID, &e.Accion, &e.Detalle); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}

@@ -161,3 +161,40 @@ func TestTerminalesBajanDelHostYAvanzaElCursor(t *testing.T) {
 }
 
 func hashHex(x string) string { h := sha256.Sum256([]byte(x)); return hex.EncodeToString(h[:]) }
+
+// La bitácora de accesos sube por lotes y se reenvía hasta que el host confirma con ack_auditoria.
+func TestAuditoriaSubeHastaElAck(t *testing.T) {
+	c, h, acc, alm := montarDirectorio(t)
+	acc.NuevaTerminal("Pista 1", "pista") // deja eventos en la bitácora
+	acc.NuevaTerminal("Pista 2", "pista")
+	h.respuesta = Respuesta{}
+	c.Ciclo(context.Background())
+	if p := h.recibidas[0].Auditoria; len(p) != 2 || p[0].Accion != "TERMINAL_CREADA" || p[0].ID >= p[1].ID {
+		t.Fatalf("lote: %+v", p)
+	}
+	c.Ciclo(context.Background()) // sin ack: se reenvía (más el evento que dejó aplicar el directorio)
+	evs := h.recibidas[1].Auditoria
+	if len(evs) != 3 || evs[0].ID != h.recibidas[0].Auditoria[0].ID {
+		t.Fatalf("reenvío: %+v", evs)
+	}
+	// ack de algo que no se envió: se ignora
+	h.respuesta = Respuesta{AckAuditoria: evs[2].ID + 100}
+	c.Ciclo(context.Background())
+	if v, _ := alm.SyncGet(claveAckAuditoria); v != "" {
+		t.Fatalf("ack ajeno aceptado: %q", v)
+	}
+	// ack parcial: solo sale lo posterior
+	h.respuesta = Respuesta{AckAuditoria: evs[0].ID}
+	c.Ciclo(context.Background())
+	h.respuesta = Respuesta{}
+	c.Ciclo(context.Background())
+	if r := h.recibidas[len(h.recibidas)-1].Auditoria; len(r) != 2 || r[0].ID != evs[1].ID {
+		t.Fatalf("tras ack parcial: %+v", r)
+	}
+	h.respuesta = Respuesta{AckAuditoria: evs[2].ID}
+	c.Ciclo(context.Background())
+	c.Ciclo(context.Background())
+	if r := h.recibidas[len(h.recibidas)-1].Auditoria; len(r) != 0 {
+		t.Fatalf("tras el ack total no sube nada: %+v", r)
+	}
+}
