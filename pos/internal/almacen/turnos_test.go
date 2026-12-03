@@ -36,6 +36,11 @@ func TestMigraBaseSinTurnos(t *testing.T) {
 	if err != nil || tu.Ventas != 0 {
 		t.Fatalf("turno: %v %v", tu, err)
 	}
+	// la tabla de huérfanas anterior también se migra
+	a.Huerfana(1, 5, "t", 10, 2, "Payable")
+	if n := a.HuerfanasPendientes(); n != 1 {
+		t.Fatalf("huérfanas pendientes: %d", n)
+	}
 	a.Cerrar()
 	if a2, err := Abrir(ruta); err != nil { // reabrir no repite el ALTER
 		t.Fatalf("segunda apertura: %v", err)

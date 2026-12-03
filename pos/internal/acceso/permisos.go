@@ -27,6 +27,7 @@ const (
 	TerminalesAdministrar Permiso = "terminales.administrar"
 	TerminalesDesbloquear Permiso = "terminales.desbloquear"
 	TurnosAsignar         Permiso = "turnos.asignar"
+	HuerfanasResolver     Permiso = "huerfanas.resolver"
 	ReportesTurno         Permiso = "reportes.turno"
 	ReportesTodos         Permiso = "reportes.todos"
 	ConfigEditar          Permiso = "config.editar"
@@ -38,7 +39,7 @@ var asistente = append(append([]Permiso{}, operario...),
 	VentaVerTodas, VentaAnular, VentaReimprimir,
 	UsuariosVer, UsuariosResetPIN,
 	TerminalesVer, TerminalesDesbloquear,
-	ReportesTurno, TurnosAsignar)
+	ReportesTurno, TurnosAsignar, HuerfanasResolver)
 
 var gerente = append(append([]Permiso{}, asistente...),
 	PreciosCambiar, UsuariosAdministrar, TerminalesAdministrar, ReportesTodos, ConfigEditar)

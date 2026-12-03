@@ -58,9 +58,10 @@ func fallo(w http.ResponseWriter, err error) {
 		code = http.StatusConflict
 	case errors.Is(err, servicio.ErrOrdenEstado), errors.Is(err, almacen.ErrTransicionOrden), errors.Is(err, almacen.ErrTurnoPendiente), errors.Is(err, almacen.ErrTurnoCerrado),
 		errors.Is(err, almacen.ErrTurnoRequerido), errors.Is(err, almacen.ErrTurnoAbierto), errors.Is(err, almacen.ErrCaraNoAsignada),
-		errors.Is(err, almacen.ErrCaraEnOtroTurno), errors.Is(err, almacen.ErrCaraConVentas):
+		errors.Is(err, almacen.ErrCaraEnOtroTurno), errors.Is(err, almacen.ErrCaraConVentas),
+		errors.Is(err, almacen.ErrHuerfanasPendientes), errors.Is(err, almacen.ErrYaResuelta):
 		code = http.StatusConflict
-	case errors.Is(err, almacen.ErrCarasInvalidas):
+	case errors.Is(err, almacen.ErrCarasInvalidas), errors.Is(err, almacen.ErrMotivoInvalido), errors.Is(err, almacen.ErrNotaCorta):
 		code = http.StatusBadRequest
 	case errors.Is(err, servicio.ErrFCCDesconectado):
 		code = http.StatusServiceUnavailable
@@ -554,6 +555,35 @@ func nuevaAPI(svc *servicio.Servicio, acc *acceso.Servicio) http.Handler {
 			return
 		}
 		responder(w, 200, tu)
+	}))
+	mux.HandleFunc("GET /v1/huerfanas", a.protegido(acceso.HuerfanasResolver, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		q := r.URL.Query()
+		lim, _ := strconv.Atoi(q.Get("limite"))
+		hs, err := svc.Huerfanas(q.Get("estado"), lim)
+		if err != nil {
+			fallo(w, err)
+			return
+		}
+		responder(w, 200, map[string]any{"huerfanas": hs})
+	}))
+	mux.HandleFunc("POST /v1/huerfanas/{id}/resolucion", a.protegido(acceso.HuerfanasResolver, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			fallo(w, almacen.ErrNoExiste)
+			return
+		}
+		var p struct {
+			Motivo string `json:"motivo"`
+			Nota   string `json:"nota"`
+		}
+		if !leerJSON(w, r, &p) {
+			return
+		}
+		if err := svc.ResolverHuerfana(id, p.Motivo, p.Nota, ses.Usuario.ID); err != nil {
+			fallo(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	}))
 	mux.HandleFunc("POST /v1/turnos/actual/cierre", a.protegido(acceso.VentaCobrar, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
 		var p struct {

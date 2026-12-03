@@ -587,3 +587,12 @@ func (s *Servicio) CambiarCaras(operador string, caras []int) (*almacen.Turno, e
 }
 
 func (s *Servicio) Turno(id string) (*almacen.Turno, error) { return s.alm.Turno(id) }
+
+func (s *Servicio) Huerfanas(estado string, limite int) ([]*almacen.Huerfana, error) {
+	return s.alm.HuerfanasLista(estado, limite)
+}
+
+// ResolverHuerfana la marca resuelta por el supervisor; desbloquea el cierre de turno de esa cara.
+func (s *Servicio) ResolverHuerfana(id int64, motivo, nota, por string) error {
+	return s.alm.ResolverHuerfana(id, motivo, nota, por)
+}
