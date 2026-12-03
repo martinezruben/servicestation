@@ -98,7 +98,8 @@ CREATE TABLE IF NOT EXISTS turnos(
   abierto TEXT NOT NULL,
   cerrado TEXT NOT NULL DEFAULT '',
   resumen TEXT NOT NULL DEFAULT '',
-  efectivo_contado REAL
+  efectivo_contado REAL,
+  sync_ack TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS turno_caras(
   turno_id TEXT NOT NULL,
@@ -108,6 +109,9 @@ CREATE TABLE IF NOT EXISTS turno_caras(
   PRIMARY KEY(turno_id, cara)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_turno_abierto ON turnos(operador) WHERE estado='ABIERTO';`); err != nil {
+		return err
+	}
+	if err := agregarColumna(db, "turnos", "sync_ack", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
 	for _, col := range []string{"ini_vol", "ini_monto", "fin_vol", "fin_monto"} { // tabla creada antes de los totalizadores
@@ -571,4 +575,57 @@ func (a *Almacen) tramos(t *Turno) error {
 		}
 	}
 	return nil
+}
+
+// TurnosParaSync devuelve los turnos cerrados que el host aún no confirmó, del más antiguo al más nuevo.
+func (a *Almacen) TurnosParaSync(limite int) ([]*Turno, error) {
+	if limite <= 0 || limite > 100 {
+		limite = 20
+	}
+	rows, err := a.db.Query(`SELECT id FROM turnos WHERE estado='CERRADO' AND sync_ack='' ORDER BY rowid LIMIT ?`, limite)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		rows.Scan(&id)
+		ids = append(ids, id)
+	}
+	rows.Close()
+	return a.turnosPorId(ids)
+}
+
+// MarcarTurnoSincronizado: el host confirmó este turno cerrado; deja de reenviarse. Idempotente.
+func (a *Almacen) MarcarTurnoSincronizado(id string) error {
+	_, err := a.db.Exec(`UPDATE turnos SET sync_ack=? WHERE id=? AND estado='CERRADO' AND sync_ack=''`, ahora(), id)
+	return err
+}
+
+// TurnosAbiertos lista los turnos en curso (el host los necesita para saber que el día aún no puede cerrarse).
+func (a *Almacen) TurnosAbiertos() ([]*Turno, error) {
+	rows, err := a.db.Query(`SELECT id FROM turnos WHERE estado='ABIERTO' ORDER BY rowid`)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		rows.Scan(&id)
+		ids = append(ids, id)
+	}
+	rows.Close()
+	return a.turnosPorId(ids)
+}
+
+func (a *Almacen) turnosPorId(ids []string) ([]*Turno, error) {
+	out := []*Turno{}
+	for _, id := range ids {
+		t, err := a.Turno(id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, nil
 }
