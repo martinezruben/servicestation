@@ -106,3 +106,25 @@ button.btn.primario { background: linear-gradient(140deg,#7C5CFF,#2563EB); borde
   .riel button { min-width: 72px; flex: none; }
   header.barra { margin: 12px 12px 0; }
 }
+
+/* ---- contexto de la cara ---- */
+.tablero { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 18px; align-items: start; }
+button.cara { font: inherit; color: inherit; text-align: left; cursor: pointer; width: 100%; }
+.cara.elegida { outline: 2px solid #fff; outline-offset: 2px; }
+.contexto { border-radius: 20px; padding: 16px; background: rgba(255,255,255,.05); border: 1px solid var(--borde); position: sticky; top: 14px; }
+.ctx-cab { display: flex; align-items: center; gap: 10px; }
+.ctx-titulo { font-size: 24px; font-weight: 800; letter-spacing: -.02em; }
+.ctx-cab .est { flex: 1; font-size: 12px; font-weight: 700; color: var(--cc, #5EEAD4); }
+.ctx-cab .btn { min-height: 36px; padding: 0 12px; }
+.venta-act { margin-top: 12px; padding: 16px; border-radius: 18px; border: 1px solid rgba(255,255,255,.14); background: linear-gradient(160deg, var(--cf, rgba(94,234,212,.15)), rgba(255,255,255,.03)); }
+.venta-act .k, .dato-ctx .k { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--suave); }
+.venta-act .monto { font-size: 38px; font-weight: 800; letter-spacing: -.03em; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.venta-act .vol { font-size: 13px; color: var(--suave); font-variant-numeric: tabular-nums; }
+.ctx-datos { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+.dato-ctx { padding: 8px 10px; border-radius: 12px; background: rgba(255,255,255,.06); }
+.dato-ctx .v { font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
+ul.hist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+ul.hist li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 8px 10px; border-radius: 12px; background: rgba(255,255,255,.045); font-size: 12px; }
+ul.hist .sub { color: var(--suave); }
+.col-caras, .contexto { min-width: 0; }
+@media (max-width: 1100px) { .tablero { grid-template-columns: minmax(0, 1fr); } .contexto { position: static; } }

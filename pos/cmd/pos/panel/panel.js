@@ -181,8 +181,9 @@ const vacio = t => h('div', { class: 'vacio' }, t);
 const banda = (clase, t) => h('div', { class: clase, role: 'status' }, t);
 
 // ---------- tablero ----------
-function infoCara(c) {
+function infoCara(c, porCobrar) {
   const e = String(c.estado || '').toUpperCase();
+  if (porCobrar && porCobrar.has(c.cara) && !/FUELLING|STARTED|STARTING|ERROR|INOPERATIVE|OFFLINE/.test(e)) return { t: 'Por cobrar', k: 'cobrar' };
   if (/FUELLING|STARTED|STARTING/.test(e)) return { t: 'Despachando', k: 'despachando' };
   if (/AUTHORI[SZ]ED/.test(e)) return { t: 'Autorizada', k: 'autorizada' };
   if (/CALLING|REQUESTED|CONSENT/.test(e)) return { t: 'Llamando', k: 'llamando' };
@@ -194,24 +195,58 @@ function infoCara(c) {
 }
 const LEYENDA = [['Libre', 'libre'], ['Llamando', 'llamando'], ['Autorizada', 'autorizada'], ['Despachando', 'despachando'], ['En pausa', 'pausa'], ['Por cobrar', 'cobrar'], ['Bloqueada', 'bloqueada'], ['Sin comunicación', 'sin']];
 function vistaTablero(main) {
-  const zona = h('div'); const venActivas = h('div');
-  main.append(h('h1', null, 'Caras'), h('div', { class: 'leyenda' }, LEYENDA.map(l => h('span', { class: l[1] }, l[0]))), zona, h('h2', null, 'Ventas en curso'), venActivas);
+  const zona = h('div'); const venActivas = h('div'); const ctx = h('aside', { class: 'contexto', 'aria-label': 'Detalle de la cara' });
+  const izq = h('div', { class: 'col-caras' }, h('h1', null, 'Caras'), h('div', { class: 'leyenda' }, LEYENDA.map(l => h('span', { class: l[1] }, l[0]))), zona, h('h2', null, 'Ventas en curso'), venActivas);
+  main.append(h('div', { class: 'tablero' }, izq, ctx));
+  let caras = [], sel = S.caraSel || 0, hist = [], porCobrar = new Set();
+  const FIN = ['CERRADA', 'CANCELADA', 'FALLIDA'];
+  const dato = (k, v) => h('div', { class: 'dato-ctx' }, h('div', { class: 'k' }, k), h('div', { class: 'v' }, v));
+  function pintarContexto() {
+    const c = caras.find(x => x.cara === sel);
+    if (!c) { ctx.replaceChildren(vacio('Elige una cara para ver su venta.')); return; }
+    const i = infoCara(c, porCobrar);
+    const act = hist.find(v => !FIN.includes(v.estado));
+    const resto = hist.filter(v => v !== act).slice(0, 5);
+    ctx.replaceChildren(
+      h('div', { class: 'ctx-cab' }, h('div', { class: 'ctx-titulo' }, 'Cara ' + String(c.cara).padStart(2, '0')), h('span', { class: 'est ' + i.k }, i.t),
+        h('button', { class: 'btn', type: 'button', 'aria-label': 'Cerrar detalle', onclick: () => { sel = S.caraSel = 0; pintarCaras(); pintarContexto(); } }, '✕')),
+      act ? h('div', { class: 'venta-act ' + i.k },
+        h('div', { class: 'k' }, 'Venta actual · ' + act.estado),
+        h('div', { class: 'monto' }, 'RD$ ' + fmtDinero(act.monto)),
+        h('div', { class: 'vol' }, fmtVol(act.volumen) + ' gal · RD$ ' + fmtDinero(act.precio) + ' / gal'),
+        h('div', { class: 'ctx-datos' }, dato('Pago', act.forma_pago || '—'), dato('Lectura inicial', fmtVol(act.lectura_inicial)), dato('Lectura actual', act.lectura_final ? fmtVol(act.lectura_final) : '—')),
+        act.anomalia && banda('aviso-banda', act.anomalia))
+        : h('div', { class: 'venta-act libre' }, h('div', { class: 'k' }, 'Sin venta en curso')),
+      h('h2', null, 'Últimas ventas · Cara ' + String(c.cara).padStart(2, '0')),
+      resto.length ? h('ul', { class: 'hist' }, resto.map(v => h('li', null,
+        h('span', { class: 'chip ' + (v.estado === 'CERRADA' ? 'ok' : v.estado === 'FALLIDA' ? 'error' : 'inactivo') }, v.estado),
+        h('span', null, fmtVol(v.volumen) + ' gal'), h('b', { class: 'num' }, 'RD$ ' + fmtDinero(v.monto)), h('span', { class: 'sub' }, v.forma_pago || '—'),
+        h('span', { class: 'sub num' }, v.estado === 'CERRADA' ? fmtVol(v.lectura_inicial) + ' → ' + fmtVol(v.lectura_final) : '')))) : vacio('Sin ventas anteriores.'));
+  }
+  function pintarCaras() {
+    zona.replaceChildren(h('div', { class: 'caras' }, caras.map(x => {
+      const i = infoCara(x, porCobrar);
+      return h('button', { type: 'button', class: 'cara ' + i.k + (x.cara === sel ? ' elegida' : ''), 'aria-pressed': x.cara === sel ? 'true' : 'false', 'aria-label': 'Cara ' + x.cara + ', ' + i.t,
+        onclick: () => { sel = S.caraSel = x.cara; hist = []; pintarCaras(); pintarContexto(); } },
+        h('div', { class: 'cabeza' }, h('div', { class: 'num' }, String(x.cara).padStart(2, '0')), h('div', { class: 'est' }, i.t)),
+        h('div', { class: 'grande' }, i.k === 'cobrar' ? 'Cobrar' : x.ocupada ? 'Venta activa' : 'Lista'));
+    })));
+  }
   refrescar(async () => {
-    const [c, v] = await Promise.all([api('GET', '/caras'), api('GET', '/ventas?limite=100')]);
+    const pedidos = [api('GET', '/caras'), api('GET', '/ventas?limite=100')];
+    if (sel) pedidos.push(api('GET', '/ventas?limite=6&cara=' + sel));
+    const [c, v, hh] = await Promise.all(pedidos);
+    if (v.ok) porCobrar = new Set(v.data.ventas.filter(x => x.estado === 'COLGADA' || x.estado === 'COBRANDO').map(x => x.cara));
     if (!c.ok) {
+      caras = [];
       zona.replaceChildren(c.status === 503 ? banda('aviso-banda', 'El POS no tiene conexión con el Fusion: no se pueden leer los surtidores.') : banda('error-banda', msgError(c)));
     } else if (!c.data.caras.length) {
-      zona.replaceChildren(vacio('El Fusion no reporta caras.'));
-    } else {
-      zona.replaceChildren(h('div', { class: 'caras' }, c.data.caras.map(x => {
-        const i = infoCara(x);
-        return h('div', { class: 'cara ' + i.k },
-          h('div', { class: 'cabeza' }, h('div', { class: 'num' }, String(x.cara).padStart(2, '0')), h('div', { class: 'est' }, i.t)),
-          h('div', { class: 'grande' }, x.ocupada ? 'Venta activa' : 'Lista'));
-      })));
-    }
+      caras = []; zona.replaceChildren(vacio('El Fusion no reporta caras.'));
+    } else { caras = c.data.caras; pintarCaras(); }
+    if (hh && hh.ok) hist = hh.data.ventas;
+    pintarContexto();
     if (v.ok) {
-      const enCurso = v.data.ventas.filter(x => !['CERRADA', 'CANCELADA', 'FALLIDA'].includes(x.estado));
+      const enCurso = v.data.ventas.filter(x => !FIN.includes(x.estado));
       venActivas.replaceChildren(enCurso.length ? tablaVentas(enCurso) : vacio('No hay ventas en curso.'));
     }
   }, 2000);
