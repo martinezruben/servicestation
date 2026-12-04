@@ -117,7 +117,7 @@ class ControladorTest {
         val c = ctl(); c.iniciar(); c.paso(); c.entrar("2468"); c.paso(); c.nuevaVenta(); c.paso()
         c.editar { it.copy(cara = 1, producto = 3, monto = 500.0) }
         c.confirmar(); c.paso()
-        assertEquals(Pantalla.NUEVA_VENTA, c.estado.value.pantalla); assertNotNull(c.estado.value.mensaje)
+        assertEquals(Pantalla.FLUJO, c.estado.value.pantalla); assertNotNull(c.estado.value.mensaje)
         c.confirmar(); c.paso()
         assertEquals(Pantalla.SEGUIMIENTO, c.estado.value.pantalla)
         assertEquals(2, pos.idsRecibidos.size); assertEquals(pos.idsRecibidos[0], pos.idsRecibidos[1])
@@ -136,13 +136,13 @@ class ControladorTest {
         val c = ctl(); c.iniciar(); c.paso(); c.entrar("2468"); c.paso(); c.nuevaVenta(); c.paso()
         c.editar { it.copy(cara = 1, producto = 3, monto = 500.0) }; c.confirmar(); c.paso()
         val e = c.estado.value
-        assertEquals(Pantalla.NUEVA_VENTA, e.pantalla); assertNull(e.borrador.cara); assertTrue(e.mensaje!!.contains("ocupó"))
+        assertEquals(Pantalla.FLUJO, e.pantalla); assertNull(e.borrador.cara); assertTrue(e.mensaje!!.contains("ocupó"))
     }
 
     @Test fun autorizacionRechazadaNoAbreSeguimiento() {
         pos.venta = pos.venta.copy(estado = "FALLIDA")
         val c = ctl(); c.entrarYVender()
-        assertEquals(Pantalla.NUEVA_VENTA, c.estado.value.pantalla); assertNull(alm.ventaEnCurso)
+        assertEquals(Pantalla.FLUJO, c.estado.value.pantalla); assertNull(alm.ventaEnCurso)
     }
 
     @Test fun montoInvalidoNoSeEnvia() {
@@ -205,5 +205,72 @@ class ControladorTest {
         pos.venta = pos.venta.copy(estado = "DESPACHANDO")
         pos.bus.tryEmit(EventoPos("venta.estado", "otra")); pos.bus.tryEmit(EventoPos("cara.estado")); c.paso()
         assertEquals("AUTORIZADA", c.estado.value.venta?.estado)
+    }
+
+    private fun Controlador.alFlujo() { iniciar(); paso(); entrar("2468"); paso(); nuevaVenta(); paso() }
+
+    @Test fun elFlujoAvanzaPorPasosYSoloSiHayDatos() {
+        val c = ctl(); c.alFlujo()
+        assertEquals(1, c.estado.value.paso); assertFalse(c.estado.value.puedeAvanzar)
+        c.siguiente(); assertEquals(1, c.estado.value.paso)
+        c.elegirCara(1); assertEquals(2, c.estado.value.paso)
+        c.elegirProducto(3); assertEquals(3, c.estado.value.paso)
+        c.elegirPago("credito"); c.siguiente(); assertEquals(4, c.estado.value.paso)
+        assertEquals("1000", c.estado.value.borrador.entrada); assertEquals(1000.0, c.estado.value.borrador.monto!!, 0.0)
+        c.siguiente(); assertEquals(5, c.estado.value.paso)
+        c.atras(); assertEquals(4, c.estado.value.paso)
+    }
+
+    @Test fun preautorizarEnElPaso5EnviaPagoYMontoElegidos() {
+        val c = ctl(); c.alFlujo()
+        c.elegirCara(1); c.elegirProducto(3); c.elegirPago("credito"); c.siguiente(); c.fijarEntrada("2000"); c.siguiente()
+        c.siguiente(); c.paso()
+        assertEquals(Pantalla.SEGUIMIENTO, c.estado.value.pantalla); assertEquals(1, pos.idsRecibidos.size)
+    }
+
+    @Test fun enGalonesElMontoEsGalonesPorElPrecioDeLista() {
+        val c = ctl(); c.alFlujo(); c.elegirCara(1); c.elegirProducto(3)
+        c.cambiarModo(Modo.GALONES)
+        assertEquals("10", c.estado.value.borrador.entrada); assertEquals(2685.0, c.estado.value.borrador.monto!!, 0.001)
+        c.fijarEntrada("3.5"); assertEquals(939.75, c.estado.value.borrador.monto!!, 0.001)
+        c.cambiarModo(Modo.PESOS); assertEquals(1000.0, c.estado.value.borrador.monto!!, 0.0)
+    }
+
+    @Test fun elTecladoEditaElMontoYLimitaA6Caracteres() {
+        val c = ctl(); c.alFlujo(); c.elegirCara(1); c.elegirProducto(3); c.siguiente()
+        c.fijarEntrada(""); assertNull(c.estado.value.borrador.monto)
+        c.teclear("5"); c.teclear("00"); assertEquals("500", c.estado.value.borrador.entrada); assertEquals(500.0, c.estado.value.borrador.monto!!, 0.0)
+        c.teclear("⌫"); assertEquals("50", c.estado.value.borrador.entrada)
+        repeat(8) { c.teclear("9") }; assertTrue(c.estado.value.borrador.entrada.length <= 6)
+        c.fijarEntrada("0"); assertNull(c.estado.value.borrador.monto); assertFalse(c.estado.value.puedeAvanzar)
+    }
+
+    @Test fun consultarPreciosMuestraLaListaDelPos() {
+        val c = ctl(); c.iniciar(); c.paso(); c.entrar("2468"); c.paso()
+        c.verPrecios(); c.paso()
+        assertEquals(Pantalla.PRECIOS, c.estado.value.pantalla); assertEquals(2, c.estado.value.precios.size)
+    }
+
+    @Test fun reimprimirLaUltimaImprimeUnaCopiaMarcada() {
+        pos.ultima = Venta("v0", 2, "CERRADA", "efectivo", 1000.0, 3.724, 268.5, producto = 3, creada = "2026-12-04T14:30:00Z")
+        val c = ctl(); c.iniciar(); c.paso(); c.entrar("2468"); c.paso()
+        c.verReimpresion(); c.paso()
+        assertEquals(Pantalla.REIMPRESION, c.estado.value.pantalla)
+        c.reimprimirUltima(); c.paso()
+        val txt = imp.impresos.single().joinToString("\n")
+        assertTrue(txt, txt.contains("REIMPRESIÓN")); assertTrue(txt.contains("Regular")); assertTrue(txt.contains("04/12/2026 10:30"))
+        assertEquals(Impresion.IMPRESA, c.estado.value.impresion)
+    }
+
+    @Test fun sinImpresoraLaReimpresionAvisaYNoRompe() {
+        imp.st = EstadoImpresora.NO_DISPONIBLE; pos.ultima = Venta("v0", 2, "CERRADA", monto = 1.0)
+        val c = ctl(); c.iniciar(); c.paso(); c.entrar("2468"); c.paso(); c.verReimpresion(); c.reimprimirUltima(); c.paso()
+        assertEquals(Impresion.FALLO, c.estado.value.impresion); assertNotNull(c.estado.value.mensaje)
+    }
+
+    @Test fun laHoraSeMuestraEnHoraLocalDeLaEstacion() {
+        assertEquals("10:30", Formato.hora("2026-12-04T14:30:00Z"))
+        assertEquals("04/12/2026 10:30", Formato.fechaHora("2026-12-04T10:30:00.123-04:00"))
+        assertEquals("", Formato.hora("no es fecha"))
     }
 }

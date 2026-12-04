@@ -569,6 +569,9 @@ components:
         lectura_inicial: {type: number, description: "Totalizador de volumen de la manguera antes de autorizar"}
         lectura_final: {type: number}
         anomalia: {type: string, description: "Presente si la lectura final-inicial no coincide con el volumen vendido (tolerancia 0.01) o el Fusion perdió la transacción"}
+        producto: {type: integer}
+        monto_pedido: {type: number, description: "Monto preautorizado"}
+        creada: {type: string, format: date-time}
   securitySchemes:
     sesion:
       type: http
