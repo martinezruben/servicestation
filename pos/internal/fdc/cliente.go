@@ -47,16 +47,17 @@ type VentaFCC = fcc.VentaFCC
 type EstadoSurtidor = fcc.EstadoSurtidor
 
 type Cliente struct {
-	app, ws string
-	conn    net.Conn
-	wmu     sync.Mutex
-	pmu     sync.Mutex
-	pend    map[string]chan *Respuesta
-	n       atomic.Uint64
-	Eventos chan Evento
-	cerrado chan struct{}
-	once    sync.Once
-	Latido  time.Duration
+	app, ws  string
+	conn     net.Conn
+	wmu      sync.Mutex
+	pmu      sync.Mutex
+	pend     map[string]chan *Respuesta
+	n        atomic.Uint64
+	Eventos  chan Evento
+	cerrado  chan struct{}
+	once     sync.Once
+	Latido   time.Duration
+	variante int // -1 = normal; >=0 = variante de latido en modo barrido (diagnóstico)
 }
 
 // Conectar abre la conexión, hace LogOn y arranca el latido.
@@ -65,7 +66,11 @@ func Conectar(addr, app, ws string) (*Cliente, error) {
 	if err != nil {
 		return nil, err
 	}
-	cl := &Cliente{app: app, ws: ws, conn: c, pend: map[string]chan *Respuesta{}, Eventos: make(chan Evento, 256), cerrado: make(chan struct{}), Latido: 10 * time.Second}
+	cl := &Cliente{app: app, ws: ws, conn: c, pend: map[string]chan *Respuesta{}, Eventos: make(chan Evento, 256), cerrado: make(chan struct{}), Latido: 10 * time.Second, variante: -1}
+	if strings.Contains(ModoLatido, "barrido") {
+		cl.variante = int((conexiones.Add(1) - 1) % uint64(len(variantesLatido)))
+		Registro.Info("fdc: variante de latido", "n", cl.variante, "descripcion", variantesLatido[cl.variante])
+	}
 	go cl.leer()
 	r, err := cl.Peticion("LogOn", "<InterfaceVersion>1.0</InterfaceVersion>", 5*time.Second)
 	if err != nil {
@@ -103,6 +108,9 @@ func (c *Cliente) enviar(x string) error {
 
 // pulso envía un POS_Ready (mensaje de vida del POS).
 func (c *Cliente) pulso(eco string) error {
+	if c.variante >= 0 {
+		return c.pulsoVariante(eco)
+	}
 	id := strconv.FormatUint(c.n.Add(1), 10)
 	switch {
 	case eco != "" && strings.Contains(ModoLatido, "eco"):
@@ -166,8 +174,55 @@ func (c *Cliente) latido() {
 // Registro recibe los avisos de diagnóstico del cliente FDC (main lo reemplaza por el del POS).
 var Registro = slog.Default()
 
+var conexiones atomic.Uint64
+
+// variantesLatido: formas de latido que prueba el modo "barrido", una por conexión (cada una dura
+// ~30 s si el Fusion no la cuenta). La que mantenga la sesión viva es la correcta.
+var variantesLatido = []string{
+	0: "FDCMessage POS_Ready con xmlns:xsi/xsd y POSdata (espejo del FDC_Ready)",
+	1: "FDCMessage POSReady con xmlns:xsi/xsd y POSdata",
+	2: "FDCMessage POS_Ready con xmlns y FDCdata/FDCTimeStamp (idéntico al del Fusion)",
+	3: "trama vacía (solo cabecera, largo 0)",
+	4: "FDCMessage POSReady con xmlns y FDCdata/FDCTimeStamp",
+	5: "eco: POS_Ready espejo solo como respuesta a cada FDC_Ready, con su MessageID",
+	6: "FDCMessage POS_Ready espejo sin MessageID",
+}
+
+func (c *Cliente) pulsoVariante(eco string) error {
+	const ns = ` xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema"`
+	ts := time.Now().Format("2006-01-02T15:04:05")
+	id := strconv.FormatUint(c.n.Add(1), 10)
+	mk := func(tipo, datos, hora, mid string) string {
+		m := ""
+		if mid != "" {
+			m = ` MessageID="` + mid + `"`
+		}
+		return fmt.Sprintf("<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n<FDCMessage MessageType=\"%s\" ApplicationSender=\"%s\" WorkstationID=\"%s\"%s%s>\n    <%s>\n        <%s>%s</%s>\n    </%s>\n</FDCMessage>\n", tipo, c.app, c.ws, m, ns, datos, hora, ts, hora, datos)
+	}
+	Registro.Debug("fdc: latido de prueba", "variante", c.variante, "eco", eco)
+	switch c.variante {
+	case 0:
+		return c.enviar(mk("POS_Ready", "POSdata", "POSTimeStamp", id))
+	case 1:
+		return c.enviar(mk("POSReady", "POSdata", "POSTimeStamp", id))
+	case 2:
+		return c.enviar(mk("POS_Ready", "FDCdata", "FDCTimeStamp", id))
+	case 3:
+		return c.enviar("")
+	case 4:
+		return c.enviar(mk("POSReady", "FDCdata", "FDCTimeStamp", id))
+	case 5:
+		if eco == "" {
+			return nil
+		}
+		return c.enviar(mk("POS_Ready", "POSdata", "POSTimeStamp", eco))
+	default:
+		return c.enviar(mk("POS_Ready", "POSdata", "POSTimeStamp", ""))
+	}
+}
+
 // ModoLatido (diagnóstico, flag -fdc-latido): "" = POS_Ready cada 10 s con contador propio;
-// "eco" = además responde cada FDC_Ready con el mismo MessageID; "rapido" = POS_Ready cada 3 s; "peticion" = GetFPState cada 5 s; "sr" = latido como ServiceRequest RequestType=POS_Ready; "sr2" = RequestType=POSReady; "tiempo" = MessageID creciente
+// "eco" = además responde cada FDC_Ready con el mismo MessageID; "rapido" = POS_Ready cada 3 s; "peticion" = GetFPState cada 5 s; "barrido" = prueba una variante distinta en cada reconexión; "sr" = latido como ServiceRequest RequestType=POS_Ready; "sr2" = RequestType=POSReady; "tiempo" = MessageID creciente
 // entre conexiones; "eco+tiempo" = ambos (eco manda).
 var ModoLatido = ""
 
@@ -232,7 +287,7 @@ func (c *Cliente) leer() {
 			for _, m := range reAttr.FindAllStringSubmatch(s[j:j+fin], -1) {
 				attrs[m[1]] = m[2]
 			}
-			if attrs["MessageType"] == "FDC_Ready" && strings.Contains(ModoLatido, "eco") {
+			if attrs["MessageType"] == "FDC_Ready" && (strings.Contains(ModoLatido, "eco") || c.variante == 5) {
 				if err := c.pulso(attrs["MessageID"]); err != nil {
 					return
 				}
