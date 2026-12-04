@@ -97,8 +97,13 @@ func main() {
 	hostSecretoPIN := flag.String("host-secreto-pin-archivo", "", "archivo con el secreto común de la cadena para verificar los PIN (obligatorio con -host-url; mínimo 16 bytes)")
 	tgDir := flag.String("tg", "", "dirección de la TG Veeder-Root (host:puerto, típicamente :10001; vacío = sin TG)")
 	estacion := flag.String("estacion", "", "id de la estación ante el host")
+	fdcDetalle := flag.Bool("fdc-detalle", false, "registra cada mensaje FDC recibido y cada latido (diagnóstico)")
 	flag.Parse()
-	log := slog.New(slog.NewTextHandler(os.Stdout, nil))
+	nivel := slog.LevelInfo
+	if *fdcDetalle {
+		nivel = slog.LevelDebug
+	}
+	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: nivel}))
 	alm, acc, err := abrirAcceso(*db)
 	if err != nil {
 		log.Error("base de datos", "err", err)

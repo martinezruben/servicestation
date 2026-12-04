@@ -104,6 +104,7 @@ func (c *Cliente) enviar(x string) error {
 // pulso envía un POS_Ready (mensaje de vida del POS).
 func (c *Cliente) pulso() error {
 	id := c.n.Add(1)
+	Registro.Debug("fdc: latido POS_Ready")
 	x := fmt.Sprintf(`<?xml version="1.0" encoding="utf-8" ?><FDCMessage MessageType="POS_Ready" ApplicationSender="%s" WorkstationID="%s" MessageID="%d"><POSdata><POSTimeStamp>%s</POSTimeStamp></POSdata></FDCMessage>`, c.app, c.ws, id, time.Now().Format("2006-01-02T15:04:05"))
 	return c.enviar(x)
 }
@@ -165,6 +166,8 @@ func (c *Cliente) leer() {
 			return
 		}
 		s := string(b)
+		ultimo = s
+		Registro.Debug("fdc: recibido", "xml", recortar(s))
 		i := strings.Index(s, "<ServiceResponse")
 		j := strings.Index(s, "<FDCMessage")
 		switch {
@@ -184,6 +187,8 @@ func (c *Cliente) leer() {
 			c.pmu.Unlock()
 			if ch != nil {
 				ch <- r
+			} else {
+				Registro.Warn("fdc: respuesta sin petición pendiente", "resultado", r.Resultado, "xml", recortar(s))
 			}
 		case j >= 0:
 			attrs := map[string]string{}
