@@ -116,7 +116,7 @@ func (c *Cliente) pulso(eco string) error {
 		if strings.Contains(ModoLatido, "sr2") {
 			tipo = "POSReady"
 		}
-		return c.enviar(fmt.Sprintf(`<?xml version="1.0" encoding="utf-8" ?><ServiceRequest RequestType="%s" ApplicationSender="%s" WorkstationID="%s" RequestID="%s" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><POSdata><POSTimeStamp>%s</POSTimeStamp></POSdata></ServiceRequest>`, tipo, c.app, c.ws, fmt.Sprintf("%08d", c.n.Add(1)), time.Now().Format("2006-01-02T15:04:05")))
+		return c.enviar(fmt.Sprintf(`<?xml version="1.0" encoding="utf-8" ?><ServiceRequest RequestType="%s" ApplicationSender="%s" WorkstationID="%s" RequestID="%s" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="FDC_%s_Request.xsd"><POSdata><POSTimeStamp>%s</POSTimeStamp></POSdata></ServiceRequest>`, tipo, c.app, c.ws, fmt.Sprintf("%08d", c.n.Add(1)), tipo, time.Now().Format("2006-01-02T15:04:05")))
 	}
 	x := fmt.Sprintf(`<?xml version="1.0" encoding="utf-8" ?><FDCMessage MessageType="POS_Ready" ApplicationSender="%s" WorkstationID="%s" MessageID="%s"><POSdata><POSTimeStamp>%s</POSTimeStamp></POSdata></FDCMessage>`, c.app, c.ws, id, time.Now().Format("2006-01-02T15:04:05"))
 	return c.enviar(x)
@@ -172,8 +172,8 @@ var Registro = slog.Default()
 var ModoLatido = ""
 
 func recortar(s string) string {
-	if len(s) > 400 {
-		return s[:400] + "…"
+	if len(s) > 1500 {
+		return s[:1500] + "…"
 	}
 	return s
 }
