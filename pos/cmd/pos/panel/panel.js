@@ -391,8 +391,8 @@ function datos(pares) {
   return h('div', { class: 'rejilla' }, pares.map(([k, v]) => h('div', { class: 'tarjeta dato' }, h('div', { class: 'v' }, v), h('div', { class: 'k' }, k))));
 }
 function vistaTurnos(main) {
-  const actual = h('div'); const reporte = h('div'); const lista = h('div'); const huerf = h('div');
-  main.append(h('h1', null, 'Mi turno'), actual, reporte);
+  const actual = h('div'); const reporte = h('div'); const cuadre = h('div'); const lista = h('div'); const huerf = h('div');
+  main.append(h('h1', null, 'Mi turno'), actual, reporte, cuadre);
   if (tiene('reportes.turno')) main.append(h('h2', null, 'Turnos recientes'), lista);
   if (tiene('huerfanas.resolver')) main.append(h('h2', null, 'Transacciones huérfanas pendientes'), huerf);
 
@@ -400,13 +400,31 @@ function vistaTurnos(main) {
     const r = await api('GET', '/turnos/' + encodeURIComponent(id) + '/reporte');
     reporte.replaceChildren(r.ok ? h('div', null, h('h2', null, 'Reporte del turno (58 mm)'), h('pre', { class: 'reporte' }, r.data)) : banda('error-banda', msgError(r)));
   }
+  async function verCuadre(id) {
+    const r = await api('GET', '/turnos/' + encodeURIComponent(id) + '/cuadre');
+    if (!r.ok) { cuadre.replaceChildren(banda('error-banda', msgError(r))); return; }
+    const pc = r.data.por_combustible || []; const tot = (r.data.turno && r.data.turno.totalizadores) || [];
+    const sumV = pc.reduce((a, x) => a + x.volumen, 0); const sumM = pc.reduce((a, x) => a + x.monto, 0);
+    cuadre.replaceChildren(h('h2', null, 'Cuadre por combustible'),
+      !pc.length ? vacio('Sin ventas cerradas en este turno.') : h('div', { class: 'tabla-caja' }, h('table', null,
+        h('thead', null, h('tr', null, h('th', null, 'Combustible'), h('th', { class: 'num' }, 'Ventas'), h('th', { class: 'num' }, 'Volumen'), h('th', { class: 'num' }, 'Monto'))),
+        h('tbody', null, pc.map(x => h('tr', null, h('td', null, x.nombre), h('td', { class: 'num' }, x.ventas), h('td', { class: 'num' }, fmtVol(x.volumen)), h('td', { class: 'num' }, fmtDinero(x.monto)))),
+          h('tr', { class: 'total' }, h('td', null, 'Total'), h('td', { class: 'num' }, pc.reduce((a, x) => a + x.ventas, 0)), h('td', { class: 'num' }, fmtVol(sumV)), h('td', { class: 'num' }, fmtDinero(sumM)))))),
+      h('h2', null, 'Cuadre por cara (ventas vs totalizador)'),
+      !tot.length ? vacio('Sin caras con totalizador.') : h('div', { class: 'tabla-caja' }, h('table', null,
+        h('thead', null, h('tr', null, h('th', null, 'Cara'), h('th', { class: 'num' }, 'Vendido (vol.)'), h('th', { class: 'num' }, 'Vendido (monto)'), h('th', { class: 'num' }, 'Dif. volumen'), h('th', { class: 'num' }, 'Dif. monto'), h('th', null, 'Estado'))),
+        h('tbody', null, tot.map(c => h('tr', null, h('td', null, c.cara), h('td', { class: 'num' }, fmtVol(c.vendido_volumen)), h('td', { class: 'num' }, fmtDinero(c.vendido_monto)),
+          h('td', { class: 'num' }, c.diferencia_volumen == null ? '—' : fmtVol(c.diferencia_volumen)), h('td', { class: 'num' }, c.diferencia_monto == null ? '—' : fmtDinero(c.diferencia_monto)),
+          h('td', null, h('span', { class: 'chip ' + (c.estado === 'OK' ? 'ok' : c.estado === 'DIFERENCIA' ? 'error' : 'info') }, c.estado))))))),
+      h('p', { class: 'nota' }, 'Los totalizadores se guardan por cara, no por manguera: la diferencia no se desglosa por combustible.'));
+  }
   async function cargarActual() {
     const r = await api('GET', '/turnos/actual');
     if (r.status === 404) { actual.replaceChildren(vacio('No tienes un turno abierto. El turno se abre desde la terminal de pista.')); return; }
     if (!r.ok) { actual.replaceChildren(banda('error-banda', msgError(r))); return; }
     const t = r.data;
     actual.replaceChildren(datos([['Caras', (t.caras || []).join(', ') || '—'], ['Ventas cerradas', t.ventas], ['Total', fmtDinero(t.total)], ['Efectivo esperado', fmtDinero(t.efectivo_esperado)]]),
-      h('p', null, h('button', { class: 'btn', type: 'button', onclick: () => verReporte('actual') }, 'Ver reporte')));
+      h('p', null, h('button', { class: 'btn', type: 'button', onclick: () => verReporte('actual') }, 'Ver reporte'), ' ', h('button', { class: 'btn', type: 'button', onclick: () => verCuadre('actual') }, 'Cuadre')));
   }
   async function cargarLista() {
     const r = await api('GET', '/turnos?limite=20');
@@ -417,7 +435,7 @@ function vistaTurnos(main) {
       h('tbody', null, ts.map(t => h('tr', null, h('td', null, fmtFecha(t.abierto)), h('td', null, h('span', { class: 'chip ' + (t.estado === 'ABIERTO' ? 'info' : 'ok') }, t.estado)),
         h('td', null, (t.caras || []).join(', ')), h('td', { class: 'num' }, t.ventas), h('td', { class: 'num' }, fmtDinero(t.total)),
         h('td', { class: 'num' }, t.diferencia == null ? '—' : fmtDinero(t.diferencia)),
-        h('td', null, h('button', { class: 'btn', type: 'button', onclick: () => verReporte(t.id) }, 'Reporte'))))))));
+        h('td', null, h('button', { class: 'btn', type: 'button', onclick: () => verReporte(t.id) }, 'Reporte'), ' ', h('button', { class: 'btn', type: 'button', onclick: () => verCuadre(t.id) }, 'Cuadre'))))))));
   }
   async function cargarHuerfanas() {
     const r = await api('GET', '/huerfanas?estado=pendiente');

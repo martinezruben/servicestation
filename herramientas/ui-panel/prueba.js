@@ -95,6 +95,13 @@ async function api(metodo, ruta, token, cuerpo) {
   }
   paso('Lecturas, Sync, Config, Ventas, Turnos, Precios y Accesos cargan sin errores');
 
+  await p.click('nav button:has-text("Turnos")');
+  await p.click('main button:has-text("Cuadre")');
+  await p.waitForSelector('main h2:has-text("Cuadre por combustible")');
+  await p.waitForSelector('main h2:has-text("Cuadre por cara")');
+  assert.equal(await p.locator('.error-banda').count(), 0, 'error en cuadre');
+  paso('cuadre por combustible y por cara en Turnos');
+
   // 7. móvil: sin desborde horizontal
   await p.setViewportSize({ width: 390, height: 800 });
   await p.click('nav button:has-text("Tablero")');

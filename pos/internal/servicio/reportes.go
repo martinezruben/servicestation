@@ -2,6 +2,7 @@ package servicio
 
 import (
 	"errors"
+	"estacion/pos/internal/almacen"
 	"fmt"
 	"sort"
 	"strconv"
@@ -112,4 +113,38 @@ func (s *Servicio) ReporteVentas(desde, hasta, agrupar string, nombreOperador fu
 	sort.Slice(r.Filas, func(i, j int) bool { return r.Filas[i].Clave < r.Filas[j].Clave })
 	r.Total.Clave, r.Total.Nombre = "total", "Total"
 	return r, nil
+}
+
+// CuadreTurno es el cuadre de un turno: lo vendido por combustible (de las ventas cobradas) y, por cara, lo vendido contra
+// lo que avanzó el totalizador del Fusion. El totalizador se guarda por cara (suma de sus mangueras), así que la
+// diferencia de lectura es por cara; por combustible solo hay lo vendido.
+type CuadreTurno struct {
+	Turno          *almacen.Turno `json:"turno"`
+	PorCombustible []FilaReporte  `json:"por_combustible"`
+}
+
+func (s *Servicio) CuadreTurno(id string) (*CuadreTurno, error) {
+	t, err := s.alm.Turno(id)
+	if err != nil {
+		return nil, err
+	}
+	ps, err := s.alm.VentasPorProducto(id)
+	if err != nil {
+		return nil, err
+	}
+	nombres := map[int]string{}
+	if lista, err := s.alm.Precios(); err == nil {
+		for _, p := range lista {
+			nombres[p.Producto] = p.Nombre
+		}
+	}
+	c := &CuadreTurno{Turno: t, PorCombustible: []FilaReporte{}}
+	for _, p := range ps {
+		n := nombres[p.Producto]
+		if n == "" {
+			n = "Producto " + strconv.Itoa(p.Producto)
+		}
+		c.PorCombustible = append(c.PorCombustible, FilaReporte{Clave: strconv.Itoa(p.Producto), Nombre: n, Ventas: p.Ventas, Volumen: p.Volumen, Monto: p.Monto})
+	}
+	return c, nil
 }

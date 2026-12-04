@@ -42,3 +42,31 @@ func (a *Almacen) VentasCerradas(desde, hasta time.Time) ([]VentaRep, error) {
 	}
 	return out, rows.Err()
 }
+
+// ProductoTotal es lo vendido (ventas CERRADA) de un producto.
+type ProductoTotal struct {
+	Producto int
+	Ventas   int
+	Volumen  float64
+	Monto    float64
+}
+
+// VentasPorProducto suma las ventas CERRADA de un turno por producto.
+func (a *Almacen) VentasPorProducto(turnoID string) ([]ProductoTotal, error) {
+	rows, err := a.db.Query(`SELECT producto, COUNT(*), COALESCE(SUM(volumen),0), COALESCE(SUM(monto),0) FROM ventas
+		WHERE turno_id=? AND estado='CERRADA' GROUP BY producto ORDER BY producto`, turnoID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ProductoTotal
+	for rows.Next() {
+		var p ProductoTotal
+		if err := rows.Scan(&p.Producto, &p.Ventas, &p.Volumen, &p.Monto); err != nil {
+			return nil, err
+		}
+		p.Volumen, p.Monto = redondear(p.Volumen), redondear(p.Monto)
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
