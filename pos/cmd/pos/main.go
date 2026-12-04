@@ -15,6 +15,7 @@ import (
 
 	"estacion/pos/internal/acceso"
 	"estacion/pos/internal/almacen"
+	"estacion/pos/internal/fdc"
 	"estacion/pos/internal/servicio"
 	"estacion/pos/internal/sincronizacion"
 	"estacion/pos/internal/tg"
@@ -103,6 +104,7 @@ func main() {
 		log.Error("base de datos", "err", err)
 		os.Exit(1)
 	}
+	fdc.Registro = log
 	svc := servicio.Nuevo(servicio.Config{DirFCC: *fcc, App: "POS1", WS: "POS01"}, alm, log)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

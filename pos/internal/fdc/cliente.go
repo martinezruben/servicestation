@@ -9,6 +9,7 @@ import (
 	"estacion/pos/internal/fcc"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net"
 	"regexp"
@@ -100,7 +101,20 @@ func (c *Cliente) enviar(x string) error {
 	return err
 }
 
+// pulso envía un POS_Ready (mensaje de vida del POS).
+func (c *Cliente) pulso() error {
+	id := c.n.Add(1)
+	x := fmt.Sprintf(`<?xml version="1.0" encoding="utf-8" ?><FDCMessage MessageType="POS_Ready" ApplicationSender="%s" WorkstationID="%s" MessageID="%d"><POSdata><POSTimeStamp>%s</POSTimeStamp></POSdata></FDCMessage>`, c.app, c.ws, id, time.Now().Format("2006-01-02T15:04:05"))
+	return c.enviar(x)
+}
+
+// latido manda POS_Ready apenas hay sesión y luego cada Latido. El Fusion cierra la sesión
+// a los ~30 s si no lo considera válido (visto en el laboratorio con el POS real).
 func (c *Cliente) latido() {
+	if err := c.pulso(); err != nil {
+		c.Cerrar()
+		return
+	}
 	t := time.NewTicker(c.Latido)
 	defer t.Stop()
 	for {
@@ -108,9 +122,8 @@ func (c *Cliente) latido() {
 		case <-c.cerrado:
 			return
 		case <-t.C:
-			id := c.n.Add(1)
-			x := fmt.Sprintf(`<?xml version="1.0" encoding="utf-8" ?><FDCMessage MessageType="POS_Ready" ApplicationSender="%s" WorkstationID="%s" MessageID="%d"><POSdata><POSTimeStamp>%s</POSTimeStamp></POSdata></FDCMessage>`, c.app, c.ws, id, time.Now().Format("2006-01-02T15:04:05"))
-			if err := c.enviar(x); err != nil {
+			if err := c.pulso(); err != nil {
+				Registro.Warn("fdc: no se pudo enviar el latido", "err", err)
 				c.Cerrar()
 				return
 			}
@@ -118,14 +131,26 @@ func (c *Cliente) latido() {
 	}
 }
 
+// Registro recibe los avisos de diagnóstico del cliente FDC (main lo reemplaza por el del POS).
+var Registro = slog.Default()
+
+func recortar(s string) string {
+	if len(s) > 400 {
+		return s[:400] + "…"
+	}
+	return s
+}
+
 var reAttr = regexp.MustCompile(`(\w+)="([^"]*)"`)
 var reErr = regexp.MustCompile(`<ErrorCode>([A-Z_0-9]+)</ErrorCode>`)
 
 func (c *Cliente) leer() {
 	defer c.Cerrar()
+	var ultimo string // último mensaje recibido, para diagnosticar cierres
 	for {
 		h := make([]byte, 6)
 		if _, err := io.ReadFull(c.conn, h); err != nil {
+			Registro.Warn("fdc: el Fusion cerró la sesión", "err", err, "ultimo_mensaje", recortar(ultimo))
 			return
 		}
 		n := binary.BigEndian.Uint32(h[0:4])
