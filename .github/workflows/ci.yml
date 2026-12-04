@@ -75,7 +75,8 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - uses: android-actions/setup-android@v3
+      - name: Licencias del Android SDK (el runner ya trae el SDK)
+        run: yes | "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager --licenses > /dev/null || true
       - name: Pruebas unitarias y APK de depuración
         working-directory: app-terminal
         run: ./gradlew --no-daemon testDebugUnitTest assembleDebug
