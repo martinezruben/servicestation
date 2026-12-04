@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <application
+        android:allowBackup="false"
+        android:label="Terminal de pista"
+        android:theme="@style/Theme.Terminal"
+        android:usesCleartextTraffic="true">
+        <!-- Cleartext solo para laboratorio (POS en http://IP:8080). En producción: TLS y certificado fijado (docs/ARQUITECTURA_APP_TERMINAL.md §10). -->
+        <activity android:name=".MainActivity" android:exported="true"
+            android:screenOrientation="portrait" android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

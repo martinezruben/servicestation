@@ -4,7 +4,7 @@ Dueño: Ruben (Santo Domingo). Idioma de trabajo: **español**. Respuestas corta
 
 ## Qué se construye
 - **POS de estación** (`pos/`, Go): único dueño del Fusion FCC (Wayne, IFSF FDC), TG Veeder-Root, pagos, e-CF DGII, impresión, sync con host maestro.
-- **App de terminal de pista** (Android, Sunmi V2/H10, impresora 58 mm): extensión del POS. PIN → inicio → nueva venta → surtidor abre → cuelga → cobra → imprime.
+- **App de terminal de pista** (Android, Sunmi V2/H10, impresora 58 mm; `app-terminal/`, ver su README): extensión del POS. PIN → inicio → nueva venta → surtidor abre → cuelga → cobra → imprime. v0.1: flujo completo con 27 pruebas JVM y APK de depuración (`make app-terminal`, CI `app-terminal`); sin probar en equipo; faltan adaptadores Sunmi/H10, e-CF, WebSocket, quiosco y TLS fijado.
 - **Panel de estación** (web, hasta 20 caras; `pos/cmd/pos/panel/`, HTML+CSS+JS sin build, embebido en el binario del POS y servido en `/panel/`; ver sección Panel) y **host maestro** (Go + PostgreSQL).
 - Pagos: efectivo, tarjeta (terminales AZUL/CardNET arrancados por el POS), crédito, flota (delegación vía FCC con transacción marcada).
 - Stack: Go, SQLite WAL `synchronous=FULL` (modernc, un solo escritor), PostgreSQL (host), Kotlin/Compose, TypeScript, OpenAPI.
@@ -16,7 +16,7 @@ Dueño: Ruben (Santo Domingo). Idioma de trabajo: **español**. Respuestas corta
 - `pos/internal/`: `fdc` (cliente), `venta` (estados), `almacen` (SQLite), `servicio` (lógica y reconciliación), `acceso` (usuarios, perfiles, terminales, sesiones), `fcc` (interfaz neutral `Conector`), `router` (Message Router, solo transporte).
 
 ## Comandos
-- Pruebas: `make test` (usa `-race`). Interfaz del panel: `make ui-panel`. Extremo a extremo del modo BOS (binario real del POS contra `sim-host`, sin Fusion): `make e2e-bos`. Compilar: `make build` (deja binarios en `bin/`).
+- Pruebas: `make test` (usa `-race`). Interfaz del panel: `make ui-panel`. Extremo a extremo del modo BOS (binario real del POS contra `sim-host`, sin Fusion): `make e2e-bos`. Compilar: `make build` (deja binarios en `bin/`). App Android: `make app-terminal` (JDK 17 + SDK 35; en la nube Maven Central da 429: `--max-workers=1` y reintentar).
 - POS + host simulado: `bin/sim-host -clave k1`; `bin/pos ... -host-url http://127.0.0.1:9000 -host-clave-archivo clave -host-secreto-pin-archivo secreto -estacion EST01` (el secreto de PIN de la cadena, ≥16 bytes, es obligatorio con `-host-url`).
 - POS contra simulador: `bin/sim-fcc -escuchar 127.0.0.1:4710` y `bin/pos -fcc 127.0.0.1:4710 -db prueba.db`.
 - Instalar: `bin/pos admin primer-gerente -nombre X` y `bin/pos admin nueva-terminal -nombre N -tipo pista|caja|panel`.

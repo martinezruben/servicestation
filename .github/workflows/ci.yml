@@ -65,3 +65,18 @@ jobs:
           export PW_CHROME="$(command -v google-chrome || command -v chromium || true)"
           echo "Navegador: ${PW_CHROME:-ninguno (se descarga chromium)}"
           make ui-panel
+
+  app-terminal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Licencias del Android SDK (el runner ya trae el SDK)
+        run: yes | "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager --licenses > /dev/null || true
+      - name: Pruebas unitarias y APK de depuración
+        working-directory: app-terminal
+        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug
