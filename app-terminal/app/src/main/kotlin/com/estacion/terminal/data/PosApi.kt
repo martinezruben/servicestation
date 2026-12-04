@@ -1,7 +1,13 @@
 package com.estacion.terminal.data
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.withContext
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -105,4 +111,22 @@ class PosApi(
     override suspend fun venta(id: String): Venta = json.decodeFromString(Venta.serializer(), llamar("GET", "/v1/ventas/$id"))
     override suspend fun cobrar(id: String): Venta = json.decodeFromString(Venta.serializer(), llamar("POST", "/v1/ventas/$id/cobro"))
     override suspend fun cancelar(id: String): Venta = json.decodeFromString(Venta.serializer(), llamar("DELETE", "/v1/ventas/$id"))
+
+    /** WebSocket con las mismas cabeceras que REST. El primer mensaje es `hola`; luego `{seq,tipo,datos}`. */
+    override fun eventos(): Flow<EventoPos> = callbackFlow {
+        val b = Request.Builder().url("$base/v1/eventos").header("X-Terminal-Key", claveTerminal)
+        token?.let { b.header("Authorization", "Bearer $it") }
+        val ws = http.newBuilder().callTimeout(0, TimeUnit.SECONDS).pingInterval(20, TimeUnit.SECONDS).build().newWebSocket(b.build(), object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val o = try { json.parseToJsonElement(text).jsonObject } catch (_: Exception) { return }
+                val tipo = o["tipo"]?.jsonPrimitive?.contentOrNull ?: return
+                val id = (o["datos"] as? JsonObject)?.get("id")?.jsonPrimitive?.contentOrNull
+                trySend(EventoPos(tipo, id))
+            }
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, null); close() }
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { close() }
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { close(SinConexion(t)) }
+        })
+        awaitClose { ws.cancel() }
+    }
 }

@@ -39,6 +39,8 @@ private class PosFalso : Pos {
     }
     override suspend fun venta(id: String): Venta { red(); return venta }
     override suspend fun cobrar(id: String): Venta { venta = venta.copy(estado = "CERRADA"); return venta }
+    val bus = kotlinx.coroutines.flow.MutableSharedFlow<EventoPos>(extraBufferCapacity = 8)
+    override fun eventos() = bus
     override suspend fun cancelar(id: String): Venta { cancelErr?.let { throw it }; venta = venta.copy(estado = "CANCELADA"); return venta }
 }
 
@@ -186,5 +188,22 @@ class ControladorTest {
         assertEquals("CERRADA", c.estado.value.venta?.estado); assertEquals(Impresion.FALLO, c.estado.value.impresion)
         imp.st = EstadoImpresora.LISTA; c.imprimir(); c.paso()
         assertEquals(Impresion.IMPRESA, c.estado.value.impresion)
+    }
+
+    @Test fun unEventoDelPosActualizaAlInstanteSinEsperarElSondeo() {
+        val c = Controlador(pos, ts, alm, imp, "E", { "" }, { "id${++n}" }, sondeoMs = 100_000, sondeoRespaldoMs = 100_000, reconexionMs = 1_000)
+        c.entrarYVender()
+        ts.runCurrent()
+        pos.venta = pos.venta.copy(estado = "DESPACHANDO", monto = 80.0)
+        pos.bus.tryEmit(EventoPos("venta.estado", "v1")); c.paso()
+        assertEquals("DESPACHANDO", c.estado.value.venta?.estado)
+    }
+
+    @Test fun unEventoDeOtraVentaNoDispara() {
+        val c = Controlador(pos, ts, alm, imp, "E", { "" }, { "id${++n}" }, sondeoMs = 100_000, sondeoRespaldoMs = 100_000)
+        c.entrarYVender(); ts.runCurrent()
+        pos.venta = pos.venta.copy(estado = "DESPACHANDO")
+        pos.bus.tryEmit(EventoPos("venta.estado", "otra")); pos.bus.tryEmit(EventoPos("cara.estado")); c.paso()
+        assertEquals("AUTORIZADA", c.estado.value.venta?.estado)
     }
 }

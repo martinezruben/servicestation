@@ -13,7 +13,10 @@ import com.estacion.terminal.printing.ReceiptPrinter
 import com.estacion.terminal.printing.Recibo58
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -70,6 +73,9 @@ class Controlador(
     private val ahora: () -> String = { "" },
     private val nuevoId: () -> String = { UUID.randomUUID().toString() },
     private val sondeoMs: Long = 1500,
+    /** Con el WebSocket vivo el sondeo es solo respaldo. */
+    private val sondeoRespaldoMs: Long = 10_000,
+    private val reconexionMs: Long = 2_000,
 ) {
     private val _e = MutableStateFlow(Estado())
     val estado: StateFlow<Estado> = _e.asStateFlow()
@@ -77,6 +83,7 @@ class Controlador(
     /** request_id del intento de venta en curso: se conserva al reintentar y se renueva si el operario cambia algo. */
     private var intentoId: String? = null
     private var seguimiento: Job? = null
+    private var escucha: Job? = null
 
     private fun msg(e: Exception) = when (e) {
         is SinConexion -> "Sin conexión con el POS"
@@ -189,19 +196,35 @@ class Controlador(
     }
 
     private fun seguir(id: String) {
-        seguimiento?.cancel()
+        seguimiento?.cancel(); escucha?.cancel()
+        val aviso = Channel<Unit>(Channel.CONFLATED)
+        val enVivo = java.util.concurrent.atomic.AtomicBoolean(false)
+        // Eventos: solo despiertan la lectura; el estado verdadero siempre se pregunta al POS por REST.
+        escucha = scope.launch {
+            while (isActive) {
+                try {
+                    pos.eventos().collect { ev ->
+                        enVivo.set(true)
+                        if (ev.tipo == "venta.estado" && (ev.ventaId == null || ev.ventaId == id)) aviso.trySend(Unit)
+                    }
+                } catch (_: Exception) { }
+                enVivo.set(false)
+                aviso.trySend(Unit)  // al reconectar se relee: pudo haber eventos perdidos
+                delay(reconexionMs)
+            }
+        }
         seguimiento = scope.launch {
             while (true) {
                 try {
                     val v = pos.venta(id)
                     _e.update { it.copy(venta = v, reconectando = false) }
-                    if (v.terminada) { terminar(v); return@launch }
+                    if (v.terminada) { escucha?.cancel(); terminar(v); return@launch }
                 } catch (e: SinConexion) {
                     _e.update { it.copy(reconectando = true) }  // el despacho no se afecta: el POS lo termina
                 } catch (e: ErrorPos) {
                     _e.update { it.copy(mensaje = msg(e)) }
                 }
-                delay(sondeoMs)
+                withTimeoutOrNull(if (enVivo.get()) sondeoRespaldoMs else sondeoMs) { aviso.receive() }
             }
         }
     }
@@ -258,7 +281,7 @@ class Controlador(
     }
 
     fun salir() = scope.launch {
-        seguimiento?.cancel()
+        seguimiento?.cancel(); escucha?.cancel()
         runCatching { pos.cerrarSesion() }
         intentoId = null
         _e.value = Estado(pantalla = Pantalla.PIN, fusionConectado = _e.value.fusionConectado)
