@@ -122,8 +122,26 @@ func (c *Cliente) latido() {
 		c.Cerrar()
 		return
 	}
-	t := time.NewTicker(c.Latido)
+	cada := c.Latido
+	if strings.Contains(ModoLatido, "rapido") {
+		cada = 3 * time.Second
+	}
+	t := time.NewTicker(cada)
 	defer t.Stop()
+	if strings.Contains(ModoLatido, "peticion") { // tráfico de peticiones: por si el Fusion mide inactividad de peticiones
+		go func() {
+			p := time.NewTicker(5 * time.Second)
+			defer p.Stop()
+			for {
+				select {
+				case <-c.cerrado:
+					return
+				case <-p.C:
+					c.Peticion("GetFPState", `<DeviceClass Type="FP" DeviceID="*"/>`, 5*time.Second)
+				}
+			}
+		}()
+	}
 	for {
 		select {
 		case <-c.cerrado:
@@ -142,7 +160,7 @@ func (c *Cliente) latido() {
 var Registro = slog.Default()
 
 // ModoLatido (diagnóstico, flag -fdc-latido): "" = POS_Ready cada 10 s con contador propio;
-// "eco" = además responde cada FDC_Ready con el mismo MessageID; "tiempo" = MessageID creciente
+// "eco" = además responde cada FDC_Ready con el mismo MessageID; "rapido" = POS_Ready cada 3 s; "peticion" = GetFPState cada 5 s; "tiempo" = MessageID creciente
 // entre conexiones; "eco+tiempo" = ambos (eco manda).
 var ModoLatido = ""
 

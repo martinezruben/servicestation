@@ -98,7 +98,7 @@ func main() {
 	tgDir := flag.String("tg", "", "dirección de la TG Veeder-Root (host:puerto, típicamente :10001; vacío = sin TG)")
 	estacion := flag.String("estacion", "", "id de la estación ante el host")
 	fdcDetalle := flag.Bool("fdc-detalle", false, "registra cada mensaje FDC recibido y cada latido (diagnóstico)")
-	latidoModo := flag.String("fdc-latido", "", "diagnóstico del latido FDC: eco | tiempo | eco+tiempo")
+	latidoModo := flag.String("fdc-latido", "", "diagnóstico del latido FDC: eco | tiempo | rapido | peticion (combinables con +)")
 	flag.Parse()
 	fdc.ModoLatido = *latidoModo
 	nivel := slog.LevelInfo
