@@ -27,6 +27,11 @@ async function api(metodo, ruta, token, cuerpo) {
 
   // 1. login: clave de la terminal → PIN temporal → cambio obligatorio
   await p.goto(URL + '/panel/');
+  // el navegador muestra su ID para darlo de alta en el BOS y acepta un código de registro de 6 dígitos
+  const idNav = (await p.locator('.id-dispositivo').textContent()).trim();
+  if (!/^web:[0-9a-f]{12}$/.test(idNav)) throw new Error('ID de navegador inesperado: ' + idNav);
+  await p.fill('input[aria-label^="Código de registro"]', '123456'); // sin terminal dada de alta: el POS lo rechaza y no se avanza
+  await p.waitForSelector('.error-banda');
   await p.fill('input[type=password]', CLAVE); await p.click('text=Continuar');
   await p.fill('input[type=password]', PIN_TEMP); // entra solo al 4.º dígito, sin botón
   paso('login con PIN temporal');

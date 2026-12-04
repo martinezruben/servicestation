@@ -84,13 +84,38 @@ function salir(avisar) {
 }
 
 // ---------- acceso ----------
+// Identificador de este navegador: es lo que se da de alta en el BOS (con la IP de este equipo) para registrarlo.
+function dispositivoWeb() {
+  let d = leer('panel_dispositivo');
+  if (!d) {
+    const b = new Uint8Array(6); crypto.getRandomValues(b);
+    d = 'web:' + Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
+    guardar('panel_dispositivo', d);
+  }
+  return d;
+}
+
 function pantallaClave(error) {
   detenerRefresco();
   const campo = h('input', { type: 'password', autocomplete: 'off', required: true, 'aria-label': 'Clave del panel' });
+  const codigo = h('input', { type: 'text', inputMode: 'numeric', autocomplete: 'off', maxLength: 6, placeholder: '000000', 'aria-label': 'Código de registro de 6 dígitos' });
+  const banda2 = h('div', { role: 'alert' });
+  const registrar = async () => {
+    const r = await api('POST', '/terminales/registro', { dispositivo: dispositivoWeb(), codigo: codigo.value });
+    codigo.value = '';
+    if (!r.ok) { banda2.className = 'error-banda'; banda2.textContent = msgError(r); return; }
+    S.clave = r.data.clave; guardar('panel_clave', S.clave); // la clave la generó el POS; no se muestra
+    pantallaPIN('');
+  };
+  codigo.addEventListener('input', () => { codigo.value = codigo.value.replace(/\D/g, ''); if (codigo.value.length === 6) registrar(); });
   app.replaceChildren(h('div', { class: 'login tarjeta' },
     h('h1', null, 'Panel de estación'),
-    h('p', null, 'Esta pantalla es una terminal registrada en el POS. Escribe su clave una sola vez; queda guardada en este navegador.'),
+    h('p', null, 'Esta pantalla debe ser una terminal registrada. Registra este navegador con el código que da el POS (Accesos → Registrar esta terminal), o escribe la clave de la terminal.'),
     error && h('div', { class: 'error-banda', role: 'alert' }, error),
+    h('p', { class: 'nota' }, 'ID de este navegador (se da de alta en el BOS): ', h('b', { class: 'id-dispositivo' }, dispositivoWeb())),
+    banda2,
+    h('label', { class: 'campo' }, 'Código de registro (6 dígitos)', codigo),
+    h('hr'),
     h('form', { onsubmit: async e => {
         e.preventDefault();
         S.clave = campo.value.trim(); guardar('panel_clave', S.clave);
@@ -98,7 +123,7 @@ function pantallaClave(error) {
       } },
       h('label', { class: 'campo' }, 'Clave de la terminal', campo),
       h('button', { class: 'btn primario', type: 'submit' }, 'Continuar'))));
-  campo.focus();
+  codigo.focus();
 }
 
 function pantallaPIN(aviso) {
@@ -496,10 +521,20 @@ function vistaPrecios(main) {
 
 // ---------- accesos ----------
 function vistaAccesos(main) {
-  const us = h('div'); const te = h('div'); const nota = h('div');
-  main.append(h('h1', null, 'Accesos'), nota);
+  const us = h('div'); const te = h('div'); const nota = h('div'); const reg = h('div');
+  main.append(h('h1', null, 'Accesos'), nota, reg);
   if (tiene('usuarios.ver')) main.append(h('h2', null, 'Usuarios'), us);
   if (tiene('terminales.ver')) main.append(h('h2', null, 'Terminales'), te);
+  // código de registro vigente: vive fuera de la tabla para que el refresco no lo borre
+  let codigoVigente = null;
+  function pintarCodigo() {
+    if (!codigoVigente) { reg.replaceChildren(); return; }
+    const c = codigoVigente;
+    reg.replaceChildren(h('div', { class: 'tarjeta codigo-registro', role: 'status' },
+      h('p', null, 'Escribe este código en la terminal «', c.nombre, '» (un solo uso, vence a las ', new Date(c.vence).toLocaleTimeString('es-DO', { timeZone: 'America/Santo_Domingo' }), '):'),
+      h('div', { class: 'codigo-grande' }, c.codigo),
+      h('button', { class: 'btn', type: 'button', onclick: () => { codigoVigente = null; pintarCodigo(); } }, 'Cerrar')));
+  }
   async function cargar() {
     if (estadoPOS && estadoPOS.modo_bos) nota.replaceChildren(banda('aviso-banda', 'Modo BOS: usuarios, perfiles, PIN y terminales se administran en el BOS. Aquí solo se consultan; el desbloqueo por intentos fallidos sigue siendo local.'));
     if (tiene('usuarios.ver')) {
@@ -512,13 +547,19 @@ function vistaAccesos(main) {
     if (tiene('terminales.ver')) {
       const r = await api('GET', '/terminales');
       te.replaceChildren(!r.ok ? banda('error-banda', msgError(r)) : h('div', { class: 'tabla-caja' }, h('table', null,
-        h('thead', null, h('tr', null, h('th', null, 'Nombre'), h('th', null, 'Tipo'), h('th', null, 'Estado'), h('th', { class: 'num' }, 'Fallos'), h('th', null, ''))),
+        h('thead', null, h('tr', null, h('th', null, 'Nombre'), h('th', null, 'Tipo'), h('th', null, 'IP'), h('th', null, 'Dispositivo'), h('th', null, 'Estado'), h('th', { class: 'num' }, 'Fallos'), h('th', null, ''))),
         h('tbody', null, (r.data || []).map(t => {
           const bloq = t.bloqueada_hasta && new Date(t.bloqueada_hasta) > new Date();
-          return h('tr', null, h('td', null, t.nombre), h('td', null, t.tipo),
-            h('td', null, h('span', { class: 'chip ' + (!t.activa ? 'inactivo' : bloq ? 'error' : 'ok') }, !t.activa ? 'Inactiva' : bloq ? 'Bloqueada' : 'Activa')),
+          return h('tr', null, h('td', null, t.nombre), h('td', null, t.tipo), h('td', null, t.ip || '—'), h('td', null, t.dispositivo || '—'),
+            h('td', null, h('span', { class: 'chip ' + (!t.activa ? 'inactivo' : bloq ? 'error' : !t.registrada ? 'aviso' : 'ok') }, !t.activa ? 'Inactiva' : bloq ? 'Bloqueada' : !t.registrada ? 'Pendiente de registro' : 'Activa'),
+              t.codigo_activo && ' ', t.codigo_activo && h('span', { class: 'chip info' }, 'Código vigente')),
             h('td', { class: 'num' }, t.fallos),
-            h('td', null, tiene('terminales.desbloquear') && (bloq || t.fallos > 0) && h('button', { class: 'btn', type: 'button', onclick: async () => {
+            h('td', null, tiene('terminales.administrar') && t.activa && t.dispositivo && h('button', { class: 'btn', type: 'button', onclick: async () => {
+              const rr = await api('POST', '/terminales/' + t.id + '/codigo');
+              if (!rr.ok) { alert(msgError(rr)); return; }
+              codigoVigente = { nombre: t.nombre, codigo: rr.data.codigo, vence: rr.data.vence }; pintarCodigo(); cargar();
+            } }, t.registrada ? 'Registrar de nuevo' : 'Registrar esta terminal'), ' ',
+              tiene('terminales.desbloquear') && (bloq || t.fallos > 0) && h('button', { class: 'btn', type: 'button', onclick: async () => {
               const rr = await api('POST', '/terminales/' + t.id + '/desbloqueo');
               if (!rr.ok) alert(msgError(rr)); else cargar();
             } }, 'Desbloquear')));

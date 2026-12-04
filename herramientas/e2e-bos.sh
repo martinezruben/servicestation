@@ -65,7 +65,24 @@ cerrada() { [ "$(codigo $POS/v1/sesion "${H[@]}")" = 401 ]; }
 esperar "la sesión del usuario dado de baja se cierra (≤30 s)" 30 cerrada
 chk "no vuelve a entrar" "$(codigo -X POST $POS/v1/sesion -H "X-Terminal-Key: $CLAVE_T" -d '{"pin":"2468"}')" 401
 
-echo "7. Auditoría y confirmaciones llegaron al BOS"
+echo "7. Registro de una terminal con código de 6 dígitos (el BOS la da de alta con IP y dispositivo, sin clave)"
+curl -s -X POST $HOST/admin/usuarios -d "{\"id\":\"u-2\",\"nombre\":\"Maria\",\"perfil\":\"Cajero\",\"activo\":true,\"version\":1,\"pin\":{\"idx\":\"$(idx 8642)\",\"version\":1,\"temporal\":true}}" >/dev/null
+curl -s -X POST $HOST/admin/terminales -d '{"id":"t-2","nombre":"Pista 2","tipo":"pista","activa":true,"ip":"127.0.0.1","dispositivo":"serial:E2E-0001","version":1}' >/dev/null
+reg() { [ "$(codigo -X POST $POS/v1/terminales/registro -d '{"dispositivo":"serial:E2E-0001","codigo":"000000"}')" = 401 ]; }
+esperar "la terminal pendiente baja del BOS (≤30 s)" 30 reg
+chk "registro sin código generado" "$(codigo -X POST $POS/v1/terminales/registro -d '{"dispositivo":"serial:E2E-0001","codigo":"123456"}')" 401
+CODIGO=$(bin/pos admin codigo-terminal -db "$T/pos.db" -id t-2 | sed -n 's/^Código de registro: \([0-9]*\)$/\1/p')
+chk "código de 6 dígitos" "${#CODIGO}" 6
+chk "registro con el código" "$(codigo -X POST $POS/v1/terminales/registro -d "{\"dispositivo\":\"serial:E2E-0001\",\"codigo\":\"$CODIGO\"}")" 201
+CLAVE2=$(jq -r .clave <"$T/r")
+chk "el código es de un solo uso" "$(codigo -X POST $POS/v1/terminales/registro -d "{\"dispositivo\":\"serial:E2E-0001\",\"codigo\":\"$CODIGO\"}")" 401
+chk "la terminal registrada entra" "$(codigo -X POST $POS/v1/sesion -H "X-Terminal-Key: $CLAVE2" -d '{"pin":"8642"}')" 201
+hash_en_bos() { estado | jq -e --arg h "$(sha "$CLAVE2")" '.terminales_registradas["t-2"]==$h'; }
+esperar "el BOS recibe el hash de la clave (nunca la clave) (≤30 s)" 30 hash_en_bos
+sin_reg() { [ "$(estado | jq '.ultima_solicitud.terminales_registradas|length // 0')" = 0 ]; }
+esperar "el POS deja de reenviar el registro tras el ack (≤30 s)" 30 sin_reg
+
+echo "8. Auditoría y confirmaciones llegaron al BOS"
 aud() { estado | jq -e '[.auditoria[].accion]|(index("PIN_CAMBIADO")!=null) and (index("USUARIO_BOS")!=null)'; }
 esperar "la bitácora de accesos llegó al BOS (≤30 s)" 30 aud
 sin_pend() { [ "$(estado | jq '.ultima_solicitud.cambios_pin|length // 0')" = 0 ]; }

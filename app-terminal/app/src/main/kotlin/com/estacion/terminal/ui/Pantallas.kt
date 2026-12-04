@@ -25,9 +25,11 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,17 +61,46 @@ internal fun gal(n: Double) = String.format(Locale.US, "%.2f", n)
 private fun pad2(n: Int) = n.toString().padStart(2, '0')
 
 @Composable
-fun PantallaConfigurar(urlInicial: String, guardar: (String, String, String) -> Unit) {
+fun PantallaConfigurar(
+    urlInicial: String,
+    dispositivo: String,
+    registrar: suspend (url: String, codigo: String) -> String,
+    guardar: (String, String, String) -> Unit,
+) {
     var url by remember { mutableStateOf(urlInicial.ifEmpty { "http://192.168.1.10:8080" }) }
-    var clave by remember { mutableStateOf("") }
     var estacion by remember { mutableStateOf("") }
+    var codigo by remember { mutableStateOf("") }
+    var claveManual by remember { mutableStateOf("") }
+    var conClave by remember { mutableStateOf(false) }
+    var ocupado by remember { mutableStateOf(false) }
+    var mensaje by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    fun intentar(c: String) {
+        if (ocupado || url.isBlank()) return
+        ocupado = true; mensaje = null
+        scope.launch {
+            try { guardar(url.trim(), registrar(url.trim(), c), estacion.trim().ifEmpty { "ESTACION" }) }
+            catch (e: Exception) { mensaje = e.message ?: "No se pudo registrar"; codigo = "" }
+            finally { ocupado = false }
+        }
+    }
     Column(Modifier.systemBarsPadding().padding(20.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Configurar terminal", fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
-        Text("Dirección del POS y clave de esta terminal (pos admin nueva-terminal -tipo pista).", color = Paleta.tenue(.74f))
+        Text("Registrar terminal", fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
+        Text("La terminal debe estar dada de alta en el BOS con este ID y la IP de este equipo. En el POS pulsa «Registrar esta terminal» y escribe aquí el código de 6 dígitos.", color = Paleta.tenue(.74f))
+        Vidrio(Modifier.fillMaxWidth()) {
+            Text("ID DE ESTA TERMINAL", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Paleta.tenue(.64f), letterSpacing = 1.sp)
+            androidx.compose.foundation.text.selection.SelectionContainer { Text(dispositivo, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp)) }
+        }
         Campo(url, { url = it }, "Dirección del POS")
-        Campo(clave, { clave = it }, "Clave de la terminal", clave = true)
         Campo(estacion, { estacion = it }, "Nombre en el comprobante")
-        BotonGrande("Guardar", Modifier.fillMaxWidth(), activo = url.isNotBlank() && clave.isNotBlank()) { guardar(url.trim(), clave.trim(), estacion.trim().ifEmpty { "ESTACION" }) }
+        if (!conClave) {
+            Campo(codigo, { v -> codigo = v.filter(Char::isDigit).take(6); if (codigo.length == 6) intentar(codigo) }, "Código de registro (6 dígitos)", numerico = true)
+        } else {
+            Campo(claveManual, { claveManual = it }, "Clave de la terminal (instalación local)", clave = true)
+            BotonGrande("Guardar", Modifier.fillMaxWidth(), activo = url.isNotBlank() && claveManual.isNotBlank()) { guardar(url.trim(), claveManual.trim(), estacion.trim().ifEmpty { "ESTACION" }) }
+        }
+        Text(mensaje.orEmpty(), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Paleta.Error, modifier = Modifier.heightIn(min = 18.dp))
+        BotonSec(if (conClave) "Usar código de registro" else "Tengo la clave de la terminal", Modifier.fillMaxWidth(), tam = 13.sp) { conClave = !conClave; mensaje = null }
     }
 }
 

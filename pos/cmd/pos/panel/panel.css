@@ -168,3 +168,7 @@ progress.nivel::-moz-progress-bar { background: var(--ok); }
 progress.nivel.bajo::-webkit-progress-value { background: var(--error); }
 progress.nivel.bajo::-moz-progress-bar { background: var(--error); }
 .tarjeta.tanque { display: grid; gap: 6px; text-align: left; }
+
+.codigo-registro { margin: 8px 0 16px; text-align: center; }
+.codigo-grande { font-size: 44px; font-weight: 800; letter-spacing: 10px; margin: 8px 0 12px; font-variant-numeric: tabular-nums; }
+.id-dispositivo { word-break: break-all; }

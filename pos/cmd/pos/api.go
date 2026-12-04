@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -57,8 +58,14 @@ func fallo(w http.ResponseWriter, err error) {
 		w.Header().Set("Retry-After", strconv.Itoa(int(time.Until(bl.Hasta).Seconds())+1))
 	case errors.Is(err, acceso.ErrNoAutenticado), errors.Is(err, acceso.ErrCredenciales), errors.Is(err, acceso.ErrTerminalInvalida):
 		code = http.StatusUnauthorized
-	case errors.Is(err, acceso.ErrSinPermiso):
+	case errors.Is(err, acceso.ErrSinPermiso), errors.Is(err, acceso.ErrIPNoCoincide):
 		code = http.StatusForbidden
+	case errors.Is(err, acceso.ErrDispositivoDesconocido):
+		code = http.StatusNotFound
+	case errors.Is(err, acceso.ErrCodigoInvalido):
+		code = http.StatusUnauthorized
+	case errors.Is(err, acceso.ErrSinDispositivo):
+		code = http.StatusConflict
 	case errors.Is(err, acceso.ErrGestionadoBOS):
 		code = http.StatusForbidden
 	case errors.Is(err, acceso.ErrNoExiste), errors.Is(err, almacen.ErrNoExiste), errors.Is(err, almacen.ErrSinTurno):
@@ -83,6 +90,16 @@ func fallo(w http.ResponseWriter, err error) {
 	if errors.As(err, &bl) {
 		body["bloqueada_hasta"] = bl.Hasta
 	}
+	switch {
+	case errors.Is(err, acceso.ErrIPNoCoincide):
+		body["codigo"] = "IP_NO_COINCIDE"
+	case errors.Is(err, acceso.ErrDispositivoDesconocido):
+		body["codigo"] = "TERMINAL_NO_DADA_DE_ALTA"
+	case errors.Is(err, acceso.ErrCodigoInvalido):
+		body["codigo"] = "CODIGO_INVALIDO"
+	case errors.Is(err, acceso.ErrSinDispositivo):
+		body["codigo"] = "SIN_DISPOSITIVO"
+	}
 	responder(w, code, body)
 }
 
@@ -97,6 +114,15 @@ type api struct {
 
 type manejador func(http.ResponseWriter, *http.Request, *acceso.Sesion)
 
+// ipDe es la dirección desde la que llega la petición (el POS no va detrás de un proxy).
+func ipDe(r *http.Request) string {
+	h, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return h
+}
+
 func token(r *http.Request) string {
 	h := r.Header.Get("Authorization")
 	if len(h) > 7 && strings.EqualFold(h[:7], "bearer ") {
@@ -109,6 +135,10 @@ func token(r *http.Request) string {
 // las rutas marcadas permitirTemporal. perm vacío = basta con estar autenticado.
 func (a *api) protegido(perm acceso.Permiso, permitirTemporal bool, h manejador) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if err := a.acc.VerificarOrigen(r.Header.Get("X-Terminal-Key"), ipDe(r)); err != nil {
+			fallo(w, err)
+			return
+		}
 		ses, err := a.acc.Autenticar(r.Header.Get("X-Terminal-Key"), token(r))
 		if err != nil {
 			fallo(w, err)
@@ -191,6 +221,10 @@ func nuevaAPI(svc *servicio.Servicio, acc *acceso.Servicio, opts ...opcionAPI) h
 			PIN string `json:"pin"`
 		}
 		if !leerJSON(w, r, &p) {
+			return
+		}
+		if err := acc.VerificarOrigen(r.Header.Get("X-Terminal-Key"), ipDe(r)); err != nil {
+			fallo(w, err)
 			return
 		}
 		tok, ses, err := acc.Login(r.Header.Get("X-Terminal-Key"), p.PIN)
@@ -305,6 +339,31 @@ func nuevaAPI(svc *servicio.Servicio, acc *acceso.Servicio, opts ...opcionAPI) h
 		// la clave solo se muestra aquí
 		responder(w, 201, map[string]any{"terminal": t, "clave": clave})
 	}))
+	// "Registrar esta terminal" (panel): genera el código de 6 dígitos que se teclea en la terminal
+	mux.HandleFunc("POST /v1/terminales/{id}/codigo", a.protegido(acceso.TerminalesAdministrar, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		codigo, vence, err := acc.GenerarCodigo(ses, r.PathValue("id"))
+		if err != nil {
+			fallo(w, err)
+			return
+		}
+		responder(w, 201, map[string]any{"codigo": codigo, "vence": vence, "vence_en_s": int(acceso.CodigoVida / time.Second)})
+	}))
+	// La terminal completa el registro: sin sesión (todavía no tiene clave); lo limita el código, sus 5 intentos y la IP del BOS.
+	mux.HandleFunc("POST /v1/terminales/registro", func(w http.ResponseWriter, r *http.Request) {
+		var p struct {
+			Dispositivo string `json:"dispositivo"`
+			Codigo      string `json:"codigo"`
+		}
+		if !leerJSON(w, r, &p) {
+			return
+		}
+		t, clave, err := acc.Registrar(strings.TrimSpace(p.Dispositivo), ipDe(r), p.Codigo)
+		if err != nil {
+			fallo(w, err)
+			return
+		}
+		responder(w, 201, map[string]any{"terminal": t, "clave": clave}) // la clave solo se muestra aquí
+	})
 	mux.HandleFunc("PATCH /v1/terminales/{id}", a.protegido(acceso.TerminalesAdministrar, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
 		var p struct {
 			Activa bool `json:"activa"`

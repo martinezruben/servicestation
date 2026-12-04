@@ -50,6 +50,7 @@ type host struct {
 	auditoria                      []json.RawMessage // eventos de acceso recibidos (dedupe por id)
 	auditoriaIDs                   map[int64]bool
 	ackAuditoria                   int64
+	registradas                    map[string]string // id de terminal → hash de la clave que generó el POS al registrarla
 }
 
 type item struct {
@@ -93,7 +94,14 @@ func (h *host) sync(w http.ResponseWriter, r *http.Request) {
 		CursorTerminales string            `json:"cursor_terminales"`
 		Auditoria        []json.RawMessage `json:"auditoria"`
 		Rechazos         json.RawMessage   `json:"directorio_rechazos"`
-		CambiosPIN       []struct {
+		// terminales registradas en el POS con código: llega el hash de la clave, nunca la clave
+		TerminalesRegistradas []struct {
+			ID          string `json:"id"`
+			ClaveHash   string `json:"clave_hash"`
+			Dispositivo string `json:"dispositivo"`
+			IP          string `json:"ip"`
+		} `json:"terminales_registradas"`
+		CambiosPIN []struct {
 			UsuarioID   string `json:"usuario_id"`
 			PinIdx      string `json:"pin_idx"`
 			BaseVersion int    `json:"base_version"`
@@ -165,6 +173,12 @@ func (h *host) sync(w http.ResponseWriter, r *http.Request) {
 			acks = append(acks, h.cambioPIN(cp.UsuarioID, cp.PinIdx, cp.BaseVersion))
 		}
 		resp["ack_pin"] = acks
+		ackT := []map[string]string{}
+		for _, tr := range s.TerminalesRegistradas {
+			h.registradas[tr.ID] = tr.ClaveHash
+			ackT = append(ackT, map[string]string{"id": tr.ID, "clave_hash": tr.ClaveHash})
+		}
+		resp["ack_terminales"] = ackT
 		resp["perfiles"], resp["cursor_perfiles"] = desde(h.perfiles, s.CursorPerfiles)
 		resp["usuarios"], resp["cursor_usuarios"] = desde(h.usuarios, s.CursorUsuarios)
 		resp["terminales"], resp["cursor_terminales"] = desde(h.terminales, s.CursorTerminales)
@@ -220,7 +234,8 @@ func (h *host) admin(w http.ResponseWriter, r *http.Request) {
 		case "/admin/perfiles":
 			h.perfiles = append(h.perfiles, item{len(h.perfiles) + 1, raw})
 		case "/admin/terminales":
-			// {id,nombre,tipo,activa,clave_hash,version}: el BOS real genera la clave y envía solo su hash
+			// {id,nombre,tipo,activa,ip,dispositivo,version} (sin clave: se registra en el POS con un código de 6 dígitos)
+			// o, como antes, con clave_hash (el BOS genera la clave y envía solo su hash)
 			h.terminales = append(h.terminales, item{len(h.terminales) + 1, raw})
 		default:
 			h.usuarios = append(h.usuarios, item{len(h.usuarios) + 1, raw})
@@ -231,7 +246,7 @@ func (h *host) admin(w http.ResponseWriter, r *http.Request) {
 		for _, id := range h.ordenTurnos {
 			cerrados = append(cerrados, h.turnos[id])
 		}
-		json.NewEncoder(w).Encode(map[string]any{"ordenes": h.ordenes, "turnos_cerrados": cerrados, "turnos_abiertos": h.abiertos, "directorio_rechazos": h.rechazosDir, "auditoria": h.auditoria, "perfiles": raws(h.perfiles), "usuarios": raws(h.usuarios), "terminales": raws(h.terminales),
+		json.NewEncoder(w).Encode(map[string]any{"ordenes": h.ordenes, "turnos_cerrados": cerrados, "turnos_abiertos": h.abiertos, "directorio_rechazos": h.rechazosDir, "auditoria": h.auditoria, "perfiles": raws(h.perfiles), "usuarios": raws(h.usuarios), "terminales": raws(h.terminales), "terminales_registradas": h.registradas,
 			"ultima_solicitud": h.ultimaSol, "hace_seg": int(time.Since(h.ultimaVez).Seconds())})
 	default:
 		http.NotFound(w, r)
@@ -239,7 +254,7 @@ func (h *host) admin(w http.ResponseWriter, r *http.Request) {
 }
 
 func nuevo(clave, estacion string, intervalo int) http.Handler {
-	h := &host{clave: clave, estacion: estacion, intervalo: intervalo, turnos: map[string]json.RawMessage{}, auditoriaIDs: map[int64]bool{}}
+	h := &host{clave: clave, estacion: estacion, intervalo: intervalo, turnos: map[string]json.RawMessage{}, auditoriaIDs: map[int64]bool{}, registradas: map[string]string{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/sync", h.sync)
 	mux.HandleFunc("/admin/", h.admin)
