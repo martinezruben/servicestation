@@ -131,3 +131,16 @@ func TestLecturasDelPanelPermisosYSinFusion(t *testing.T) {
 		t.Errorf("configuración: %d %v", c, m)
 	}
 }
+
+func TestTanquesPermisosYSinConfigurar(t *testing.T) {
+	e := nuevoEntorno(t)
+	g := e.gerente()
+	_, tokOp := e.usuario(g, "Pedro", "OPERARIO", "2468", e.pista)
+	if c, _, _ := e.llamar("GET", "/v1/tanques", e.pista, tokOp, nil); c != 403 {
+		t.Errorf("el operario no ve tanques: %d", c)
+	}
+	c, m, _ := e.llamar("GET", "/v1/tanques", e.panel, g, nil)
+	if c != 200 || m["configurado"] != false || len(m["tanques"].([]any)) != 0 {
+		t.Errorf("sin TG: %d %v", c, m)
+	}
+}

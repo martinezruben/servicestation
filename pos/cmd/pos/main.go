@@ -17,6 +17,7 @@ import (
 	"estacion/pos/internal/almacen"
 	"estacion/pos/internal/servicio"
 	"estacion/pos/internal/sincronizacion"
+	"estacion/pos/internal/tg"
 )
 
 func abrirAcceso(ruta string) (*almacen.Almacen, *acceso.Servicio, error) {
@@ -84,6 +85,7 @@ func main() {
 	hostURL := flag.String("host-url", "", "URL del host maestro (https; vacío = sin sincronización)")
 	hostClave := flag.String("host-clave-archivo", "", "archivo con la clave de la estación para el host")
 	hostSecretoPIN := flag.String("host-secreto-pin-archivo", "", "archivo con el secreto común de la cadena para verificar los PIN (obligatorio con -host-url; mínimo 16 bytes)")
+	tgDir := flag.String("tg", "", "dirección de la TG Veeder-Root (host:puerto, típicamente :10001; vacío = sin TG)")
 	estacion := flag.String("estacion", "", "id de la estación ante el host")
 	flag.Parse()
 	log := slog.New(slog.NewTextHandler(os.Stdout, nil))
@@ -120,6 +122,12 @@ func main() {
 		}
 		go sinc.Ejecutar(ctx)
 		opciones = append(opciones, conSync(sinc.Estado))
+	}
+
+	if *tgDir != "" {
+		mon := tg.NuevoMonitor(tg.TLS{Dir: *tgDir}, 30*time.Second, log)
+		go mon.Ejecutar(ctx)
+		opciones = append(opciones, conTanques(mon.Estado))
 	}
 
 	srv := &http.Server{Addr: *http_, Handler: nuevaAPI(svc, acc, opciones...), ReadHeaderTimeout: 5 * time.Second}

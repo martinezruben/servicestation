@@ -102,6 +102,14 @@ async function api(metodo, ruta, token, cuerpo) {
   assert.equal(await p.locator('.error-banda').count(), 0, 'error en cuadre');
   paso('cuadre por combustible y por cara en Turnos');
 
+  await p.click('nav button:has-text("Tanques")');
+  await p.waitForSelector('main progress.nivel');
+  assert.equal(await p.locator('main progress.nivel').count(), 3, 'tres tanques del simulador');
+  assert.equal(await p.locator('main progress.nivel.bajo').count(), 1, 'el tanque 2 está bajo');
+  assert.ok(await p.locator('main .chip:has-text("Nivel bajo")').count() === 1);
+  assert.equal(await p.locator('.error-banda').count(), 0, 'error en tanques');
+  paso('tanques de la TG simulada con alerta de nivel bajo');
+
   // 7. móvil: sin desborde horizontal
   await p.setViewportSize({ width: 390, height: 800 });
   await p.click('nav button:has-text("Tablero")');

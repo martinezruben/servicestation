@@ -16,6 +16,7 @@ import (
 	"estacion/pos/internal/reporte"
 	"estacion/pos/internal/servicio"
 	"estacion/pos/internal/sincronizacion"
+	"estacion/pos/internal/tg"
 	"estacion/pos/internal/venta"
 )
 
@@ -87,7 +88,8 @@ type api struct {
 	acc *acceso.Servicio
 	tk  *ticketsWS
 	// sync da el estado de la sincronización con el host; nil si el POS es autónomo
-	sync func() sincronizacion.Estado
+	sync    func() sincronizacion.Estado
+	tanques func() tg.Estado
 }
 
 type manejador func(http.ResponseWriter, *http.Request, *acceso.Sesion)
@@ -165,6 +167,8 @@ func ventaVisible(ses *acceso.Sesion, v *almacen.Venta) bool {
 type opcionAPI func(*api)
 
 func conSync(f func() sincronizacion.Estado) opcionAPI { return func(a *api) { a.sync = f } }
+
+func conTanques(f func() tg.Estado) opcionAPI { return func(a *api) { a.tanques = f } }
 
 func nuevaAPI(svc *servicio.Servicio, acc *acceso.Servicio, opts ...opcionAPI) http.Handler {
 	a := &api{svc: svc, acc: acc, tk: &ticketsWS{}}
@@ -449,6 +453,13 @@ func nuevaAPI(svc *servicio.Servicio, acc *acceso.Servicio, opts ...opcionAPI) h
 			return
 		}
 		responder(w, 200, a.sync())
+	}))
+	mux.HandleFunc("GET /v1/tanques", a.protegido(acceso.ReportesTurno, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		if a.tanques == nil {
+			responder(w, 200, tg.Estado{Tanques: []tg.Tanque{}})
+			return
+		}
+		responder(w, 200, a.tanques())
 	}))
 	mux.HandleFunc("GET /v1/configuracion", a.protegido(acceso.ConfigEditar, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
 		out := map[string]any{"fusion_conectado": svc.Conectado(), "modo_bos": acc.ModoBOS}
