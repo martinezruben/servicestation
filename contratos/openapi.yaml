@@ -148,6 +148,15 @@ paths:
         último OK e intento, fallos seguidos, último error, turnos y reportes de precio pendientes de confirmar.
       security: [{sesion: []}]
       responses: {'200': {description: "Estado"}, '403': {description: "Sin permiso"}}
+  /v1/tanques:
+    get:
+      summary: "Tanques de la TG (Veeder-Root), solo lectura (permiso reportes.turno)"
+      description: |
+        Sondeo cada 30 s por TCP (comando I20100). SIN VERIFICAR contra una TG real. Sin `-tg` responde `configurado:false`.
+        Si pasan 3 intervalos sin lectura buena responde `conectado:false` y `tanques:[]` ("sin datos"): nunca se arrastra un valor viejo.
+        `nivel_pct` = volumen / (volumen + vacío). `alertas`: BAJO (< 20 %) y AGUA (> 1.0 en las unidades de la TG).
+      security: [{sesion: []}]
+      responses: {'200': {description: '{configurado, conectado, actualizado, error, tanques:[{numero, producto, estado, volumen, volumen_tc, vacio, altura, agua, temperatura, volumen_agua, nivel_pct, alertas}]}'}}
   /v1/configuracion:
     get:
       summary: "Configuración que el POS lee del Fusion (solo lectura)"

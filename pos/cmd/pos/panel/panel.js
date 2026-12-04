@@ -168,6 +168,7 @@ const VISTAS = [
   { id: 'turnos', ico: '◔', titulo: 'Turnos', ver: () => true, f: vistaTurnos },
   { id: 'precios', ico: '$', titulo: 'Precios', ver: () => true, f: vistaPrecios },
   { id: 'reportes', ico: '▤', titulo: 'Reportes', ver: () => tiene('reportes.todos'), f: vistaReportes },
+  { id: 'tanques', ico: '◍', titulo: 'Tanques', ver: () => tiene('reportes.turno'), f: vistaTanques },
   { id: 'lecturas', ico: '⛽', titulo: 'Lecturas', ver: () => tiene('reportes.turno'), f: vistaLecturas },
   { id: 'sync', ico: '⇄', titulo: 'Sync', ver: () => tiene('reportes.turno'), f: vistaSync },
   { id: 'config', ico: '⚙', titulo: 'Config', ver: () => tiene('config.editar'), f: vistaConfig },
@@ -328,7 +329,11 @@ function vistaTablero(main) {
     if (cobrar.length) lista.push({ k: 'cobrar', t: cobrar.length + ' cara(s) por cobrar', d: 'caras ' + cobrar.join(', '), cara: cobrar[0] });
     const anom = ventas.filter(v => v.anomalia);
     if (anom.length) lista.push({ k: 'aviso', t: 'Venta con anomalía', d: 'cara ' + anom[0].cara + ': ' + anom[0].anomalia, a: 'ventas' });
-    const [hu, sy] = await Promise.all([tiene('huerfanas.resolver') ? api('GET', '/huerfanas?estado=pendiente') : null, tiene('reportes.turno') ? api('GET', '/sync') : null]);
+    const [hu, sy, tq] = await Promise.all([tiene('huerfanas.resolver') ? api('GET', '/huerfanas?estado=pendiente') : null, tiene('reportes.turno') ? api('GET', '/sync') : null, tiene('reportes.turno') ? api('GET', '/tanques') : null]);
+    if (tq && tq.ok && tq.data.configurado) {
+      if (!tq.data.conectado) lista.push({ k: 'aviso', t: 'TG sin datos', d: 'no se leen los tanques', a: 'tanques' });
+      for (const t of tq.data.tanques) for (const a of t.alertas || []) lista.push({ k: 'aviso', t: (a === 'BAJO' ? 'Tanque bajo' : 'Agua en tanque') + ' ' + t.numero, d: t.nivel_pct + ' % · agua ' + t.agua, a: 'tanques' });
+    }
     const nh = hu && hu.ok ? (hu.data.huerfanas || []).length : 0;
     if (nh) lista.push({ k: 'aviso', t: nh + ' transacción(es) huérfana(s)', d: 'hay que resolverlas antes de cerrar turno', a: 'turnos' });
     if (sy && sy.ok && sy.data.activo && sy.data.fallos > 0) lista.push({ k: 'aviso', t: 'Host maestro sin respuesta', d: sy.data.fallos + ' intentos seguidos fallidos', a: 'sync' });
@@ -523,6 +528,30 @@ function vistaAccesos(main) {
 }
 
 iniciar();
+
+// ---------- tanques (TG) ----------
+function vistaTanques(main) {
+  const sub = h('p', { class: 'nota' }); const zona = h('div');
+  main.append(h('h1', null, 'Tanques'), sub, zona);
+  async function cargar() {
+    const r = await api('GET', '/tanques');
+    if (!r.ok) { sub.textContent = ''; zona.replaceChildren(banda('error-banda', msgError(r))); return; }
+    const d = r.data;
+    if (!d.configurado) { sub.textContent = ''; zona.replaceChildren(vacio('El POS no tiene una TG configurada (arranque con -tg host:puerto).')); return; }
+    sub.textContent = d.conectado ? 'Actualizado ' + hace(d.actualizado) + '. Lectura sin verificar contra una TG real; unidades las de la consola.' : '';
+    if (!d.conectado) {
+      zona.replaceChildren(banda('aviso-banda', 'Sin datos de la TG' + (d.actualizado ? ' (última lectura ' + hace(d.actualizado) + ')' : '') + (d.error ? ': ' + d.error : '') + '. Las ventas no se afectan.'));
+      return;
+    }
+    zona.replaceChildren(h('div', { class: 'rejilla' }, d.tanques.map(t => h('div', { class: 'tarjeta tanque' },
+      h('div', { class: 'v' }, 'Tanque ' + t.numero + ' · producto ' + t.producto),
+      h('progress', { class: 'nivel ' + (t.alertas && t.alertas.includes('BAJO') ? 'bajo' : 'ok'), max: '100', value: String(t.nivel_pct), 'aria-label': 'Nivel del tanque ' + t.numero }),
+      h('div', { class: 'k' }, t.nivel_pct + ' % · ' + fmtVol(t.volumen) + ' (vacío ' + fmtVol(t.vacio) + ')'),
+      h('div', { class: 'k' }, 'Agua ' + t.agua + ' · temp. ' + t.temperatura + ' · altura ' + t.altura),
+      (t.alertas || []).map(a => h('span', { class: 'chip error' }, a === 'BAJO' ? 'Nivel bajo' : 'Agua alta'))))));
+  }
+  refrescar(cargar, 15000);
+}
 
 // ---------- lecturas de totalizadores ----------
 function vistaLecturas(main) {
