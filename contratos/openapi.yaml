@@ -8,7 +8,7 @@ paths:
       responses: {'200': {description: "{fusion_conectado: bool}"}}
   /v1/sesion:
     post:
-      summary: "Abrir sesión con PIN (4 a 6 dígitos) desde una terminal registrada"
+      summary: "Abrir sesión con PIN (4 dígitos; se envía solo al teclear el cuarto) desde una terminal registrada"
       description: |
         Requiere la cabecera X-Terminal-Key (clave de la terminal). Una terminal tiene una sola sesión;
         un login nuevo cierra la anterior. 5 PIN errados seguidos bloquean la terminal (1, 2, 4, 8, 15 min).
@@ -20,7 +20,7 @@ paths:
             schema:
               type: object
               required: [pin]
-              properties: {pin: {type: string, pattern: '^[0-9]{4,6}$'}}
+              properties: {pin: {type: string, pattern: '^[0-9]{4}$'}}
       responses:
         '201': {description: 'Sesión abierta: token, usuario, perfil, permisos y pin_temporal'}
         '401': {description: "PIN incorrecto o terminal no registrada"}

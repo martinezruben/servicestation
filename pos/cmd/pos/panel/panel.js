@@ -103,7 +103,8 @@ function pantallaClave(error) {
 
 function pantallaPIN(aviso) {
   detenerRefresco();
-  const campo = h('input', { type: 'password', inputMode: 'numeric', autocomplete: 'off', maxLength: 6, required: true, 'aria-label': 'PIN' });
+  const campo = h('input', { type: 'password', inputMode: 'numeric', autocomplete: 'off', maxLength: 4, required: true, 'aria-label': 'PIN' });
+  campo.addEventListener('input', () => { campo.value = campo.value.replace(/\D/g, ''); if (campo.value.length === 4) campo.form.requestSubmit(); });
   const banda = h('div', { role: 'alert' });
   if (aviso) { banda.className = 'aviso-banda'; banda.textContent = aviso; }
   app.replaceChildren(h('div', { class: 'login tarjeta' },
@@ -129,12 +130,12 @@ function pantallaPIN(aviso) {
 
 function pantallaCambioPIN() {
   detenerRefresco();
-  const a = h('input', { type: 'password', inputMode: 'numeric', maxLength: 6, required: true });
-  const n = h('input', { type: 'password', inputMode: 'numeric', maxLength: 6, required: true });
+  const a = h('input', { type: 'password', inputMode: 'numeric', maxLength: 4, required: true });
+  const n = h('input', { type: 'password', inputMode: 'numeric', maxLength: 4, required: true });
   const banda = h('div', { role: 'alert' });
   app.replaceChildren(h('div', { class: 'login tarjeta' },
     h('h1', null, 'Cambia tu PIN'),
-    h('p', null, 'Tu PIN es temporal. Elige uno nuevo de 4 a 6 dígitos (sin repetidos ni secuencias).'),
+    h('p', null, 'Tu PIN es temporal. Elige uno nuevo de 4 dígitos (sin repetidos ni secuencias; no puede ser el de otro usuario de la estación).'),
     banda,
     h('form', { onsubmit: async e => {
         e.preventDefault();

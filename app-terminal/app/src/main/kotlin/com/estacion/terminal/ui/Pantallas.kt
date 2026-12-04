@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -207,18 +208,20 @@ private fun Pin(e: Estado, c: Controlador) {
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Box(Modifier.size(60.dp).clip(RoundedCornerShape(20.dp)).background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(Paleta.Violeta, Paleta.Azul))), contentAlignment = Alignment.Center) { Text("🔒", fontSize = 26.sp) }
         Text("Ingresa tu PIN", fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
-        Text("Operario de pista · 4 a 6 dígitos", fontSize = 13.sp, color = Paleta.tenue())
+        Text("Operario de pista · 4 dígitos", fontSize = 13.sp, color = Paleta.tenue())
         Row(Modifier.padding(vertical = 4.dp).semantics { contentDescription = "${pin.length} dígitos" }, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            repeat(maxOf(4, pin.length)) { i -> Box(Modifier.size(18.dp).clip(CircleShape).border(2.dp, Color(0x80FFFFFF), CircleShape).background(if (i < pin.length) Paleta.Texto else Color.Transparent)) }
+            repeat(4) { i -> Box(Modifier.size(18.dp).clip(CircleShape).border(2.dp, Color(0x80FFFFFF), CircleShape).background(if (i < pin.length) Paleta.Texto else Color.Transparent)) }
         }
         Text(e.mensaje.orEmpty(), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Paleta.Error, modifier = Modifier.heightIn(min = 18.dp))
-        val teclas = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "⌫", "0", "OK")
+        val teclas = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "", "0", "⌫")
         teclas.chunked(3).forEach { fila ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 fila.forEach { k ->
-                    Opcion(Modifier.weight(1f).height(64.dp), activa = !e.ocupado && (k != "OK" || pin.length >= 4), onClick = {
-                        when (k) { "⌫" -> pin = pin.dropLast(1); "OK" -> if (pin.length >= 4) { c.entrar(pin); pin = "" }; else -> if (pin.length < 6) pin += k }
-                    }) { Text(k, fontSize = if (k == "OK") 20.sp else 26.sp, fontWeight = FontWeight.Bold) }
+                    if (k.isEmpty()) { Spacer(Modifier.weight(1f)); return@forEach }
+                    Opcion(Modifier.weight(1f).height(64.dp), activa = !e.ocupado, onClick = {
+                        if (k == "⌫") pin = pin.dropLast(1)
+                        else if (pin.length < 4) { pin += k; if (pin.length == 4) { c.entrar(pin); pin = "" } }
+                    }) { Text(k, fontSize = 26.sp, fontWeight = FontWeight.Bold) }
                 }
             }
         }
@@ -231,10 +234,10 @@ private fun CambioPin(e: Estado, c: Controlador) {
     var nuevo by remember { mutableStateOf("") }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Titulo("Cambia tu PIN")
-        Text("Tu PIN es temporal. Elige uno nuevo de 4 a 6 dígitos.", color = Paleta.tenue(.78f))
-        Campo(actual, { actual = it.filter(Char::isDigit).take(6) }, "PIN actual", clave = true, numerico = true)
-        Campo(nuevo, { nuevo = it.filter(Char::isDigit).take(6) }, "PIN nuevo", clave = true, numerico = true)
-        BotonGrande("Cambiar PIN", Modifier.fillMaxWidth(), activo = !e.ocupado && actual.length >= 4 && nuevo.length >= 4) { c.cambiarPin(actual, nuevo) }
+        Text("Tu PIN es temporal. Elige uno nuevo de 4 dígitos que no use otro operario.", color = Paleta.tenue(.78f))
+        Campo(actual, { actual = it.filter(Char::isDigit).take(4) }, "PIN actual", clave = true, numerico = true)
+        Campo(nuevo, { nuevo = it.filter(Char::isDigit).take(4) }, "PIN nuevo", clave = true, numerico = true)
+        BotonGrande("Cambiar PIN", Modifier.fillMaxWidth(), activo = !e.ocupado && actual.length == 4 && nuevo.length == 4) { c.cambiarPin(actual, nuevo) }
     }
 }
 
