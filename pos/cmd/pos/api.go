@@ -669,6 +669,26 @@ func nuevaAPI(svc *servicio.Servicio, acc *acceso.Servicio, opts ...opcionAPI) h
 		responder(w, 200, tu)
 	}))
 	// Reporte imprimible (texto a 32 columnas). {id} puede ser "actual": el turno abierto del usuario (parcial).
+	mux.HandleFunc("GET /v1/turnos/{id}/cuadre", a.protegido("", false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		id := r.PathValue("id")
+		if id == "actual" {
+			tu, err := svc.TurnoActual(ses.Usuario.ID)
+			if err != nil {
+				fallo(w, err)
+				return
+			}
+			id = tu.ID
+		}
+		c, err := svc.CuadreTurno(id)
+		if err == nil && c.Turno.Operador != ses.Usuario.ID && !ses.Tiene(acceso.ReportesTurno) {
+			err = almacen.ErrNoExiste // el turno de otro no se revela
+		}
+		if err != nil {
+			fallo(w, err)
+			return
+		}
+		responder(w, 200, c)
+	}))
 	mux.HandleFunc("GET /v1/turnos/{id}/reporte", a.protegido("", false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
 		var tu *almacen.Turno
 		var err error

@@ -274,6 +274,16 @@ paths:
         '400': {description: "Motivo no válido o nota vacía"}
         '404': {description: "No existe"}
         '409': {description: "Ya estaba resuelta"}
+  /v1/turnos/{id}/cuadre:
+    get:
+      summary: "Cuadre de un turno: lo vendido por combustible y por cara contra el totalizador"
+      description: |
+        `id` puede ser `actual`. El operador ve el suyo; con reportes.turno, cualquiera. `por_combustible` suma las ventas
+        CERRADA por producto. `turno.totalizadores[]` trae, por cara, lo vendido contra lo que avanzó el totalizador
+        (el totalizador se guarda por cara, no por manguera: la diferencia de lectura es por cara).
+      security: [{sesion: []}]
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses: {'200': {description: "{turno, por_combustible:[{clave, nombre, ventas, volumen, monto}]}"}, '404': {description: "No existe o es de otro operador"}}
   /v1/turnos/{id}/reporte:
     get:
       summary: "Reporte de turno imprimible (texto plano, 32 columnas para la impresora de 58 mm)"
