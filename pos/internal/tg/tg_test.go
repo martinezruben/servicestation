@@ -31,6 +31,13 @@ func TestParsearIdaYVuelta(t *testing.T) {
 	}
 }
 
+func TestParsearNoDejaRuidoDeFloat32(t *testing.T) {
+	ts, _ := Parsear(Codificar(f0, []Tanque{{Numero: 1, Producto: "1", Volumen: 7200, Vacio: 2800, Agua: 0.1, Temperatura: 82.1, Altura: 54.2}}))
+	if ts[0].Agua != 0.1 || ts[0].Temperatura != 82.1 || ts[0].Altura != 54.2 {
+		t.Errorf("%+v", ts[0])
+	}
+}
+
 func TestParsearRechazaBasura(t *testing.T) {
 	for _, mala := range []string{"", "\x019999\x03", "\x01I201002610041030\n01X0000" + "07ZZ\n&&0000\x03", "\x01I201002610041030\n&&0000\x03", "\x01I201002610041030\n0110000" + "07FFFFFFFF\n&&0000\x03", "\x01I201002610041030\n01"} {
 		if _, err := Parsear([]byte(mala)); err == nil {
