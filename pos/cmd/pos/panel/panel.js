@@ -507,12 +507,18 @@ function vistaPrecios(main) {
     const r = await api('GET', '/precios');
     if (!r.ok) { zona.replaceChildren(banda('error-banda', msgError(r))); return; }
     const ps = r.data.precios || [];
-    zona.replaceChildren(!ps.length ? vacio('Sin precios: el POS aún no los leyó del Fusion.') : h('div', { class: 'tabla-caja' }, h('table', null,
+    zona.replaceChildren(!ps.length ? vacio('Sin precios: el POS aún no los leyó del Fusion (los lee al conectar y cada minuto; revisa el chip Fusion y el registro del POS).') : h('div', { class: 'tabla-caja' }, h('table', null,
       h('thead', null, h('tr', null, h('th', null, 'Producto'), h('th', null, 'Nombre'), h('th', { class: 'num' }, 'Precio'), h('th', null, 'Actualizado'), tiene('precios.cambiar') && h('th', null, 'Cambiar'))),
       h('tbody', null, ps.map(p => {
         const inp = h('input', { type: 'number', step: '0.01', min: '0', class: 'ancho110', 'aria-label': 'Precio nuevo de ' + p.nombre });
         inp.addEventListener('focus', () => { editando = true; }); inp.addEventListener('blur', () => { editando = false; });
-        return h('tr', null, h('td', null, p.producto), h('td', null, p.nombre), h('td', { class: 'num' }, fmtDinero(p.precio)), h('td', null, fmtFecha(p.actualizado)),
+        return h('tr', null, h('td', null, p.producto), h('td', null, p.nombre, tiene('precios.cambiar') && [' ', h('button', { class: 'btn', type: 'button', 'aria-label': 'Poner nombre al producto ' + p.producto, onclick: async () => {
+            const n = prompt('Nombre del producto ' + p.producto + ' (así lo ven los operarios):', p.nombre);
+            if (n == null || n.trim() === '' || n.trim() === p.nombre) return;
+            const rr = await api('PATCH', '/precios/' + p.producto, { nombre: n.trim() });
+            if (!rr.ok) { aviso.replaceChildren(banda('error-banda', msgError(rr))); return; }
+            aviso.replaceChildren(); cargar();
+          } }, '✎')]), h('td', { class: 'num' }, fmtDinero(p.precio)), h('td', null, fmtFecha(p.actualizado)),
           tiene('precios.cambiar') && h('td', null, inp, ' ', h('button', { class: 'btn primario', type: 'button', onclick: async () => {
             const v = parseFloat(inp.value);
             if (!(v > 0)) { alert('Escribe un precio mayor que cero.'); return; }

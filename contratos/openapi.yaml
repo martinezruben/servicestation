@@ -462,6 +462,16 @@ paths:
         '202': {description: "Orden creada", content: {application/json: {schema: {$ref: '#/components/schemas/OrdenPrecio'}}}}
         '400': {description: "Producto, nombre o precio no válidos"}
         '403': {description: "Sin permiso"}
+    patch:
+      summary: "Poner el nombre que el POS muestra para un producto (no cambia el precio del Fusion)"
+      description: "El POS lee del Fusion producto y precio al conectar y cada minuto; el Fusion solo da el número, así que el producto entra como «Producto N» hasta nombrarlo aquí."
+      security: [{sesion: []}]
+      parameters: [{name: producto, in: path, required: true, schema: {type: integer}}]
+      requestBody:
+        content:
+          application/json:
+            schema: {type: object, required: [nombre], properties: {nombre: {type: string, minLength: 2, maxLength: 40}}}
+      responses: {'204': {description: "Nombre guardado"}, '400': {description: "Nombre inválido"}, '404': {description: "El POS aún no leyó ese producto del Fusion"}}
   /v1/precios/ordenes:
     post:
       summary: "Crear una orden de cambio de precios, inmediata o programada (permiso precios.cambiar)"

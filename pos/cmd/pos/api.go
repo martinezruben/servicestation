@@ -80,6 +80,8 @@ func fallo(w http.ResponseWriter, err error) {
 		code = http.StatusConflict
 	case errors.Is(err, almacen.ErrCarasInvalidas), errors.Is(err, almacen.ErrMotivoInvalido), errors.Is(err, almacen.ErrNotaCorta):
 		code = http.StatusBadRequest
+	case errors.Is(err, servicio.ErrNombreProducto):
+		code = http.StatusBadRequest
 	case errors.Is(err, servicio.ErrFCCDesconectado):
 		code = http.StatusServiceUnavailable
 	}
@@ -428,6 +430,25 @@ func nuevaAPI(svc *servicio.Servicio, acc *acceso.Servicio, opts ...opcionAPI) h
 			return
 		}
 		responder(w, 202, o)
+	}))
+	// Nombre que el POS muestra para un producto del Fusion (el Fusion solo da el número); no cambia el precio.
+	mux.HandleFunc("PATCH /v1/precios/{producto}", a.protegido(acceso.PreciosCambiar, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
+		prod, err := strconv.Atoi(r.PathValue("producto"))
+		if err != nil {
+			responder(w, 400, map[string]string{"error": "producto inválido"})
+			return
+		}
+		var p struct {
+			Nombre string `json:"nombre"`
+		}
+		if !leerJSON(w, r, &p) {
+			return
+		}
+		if err := svc.NombrarProducto(prod, p.Nombre); err != nil {
+			fallo(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	}))
 	mux.HandleFunc("POST /v1/precios/ordenes", a.protegido(acceso.PreciosCambiar, false, func(w http.ResponseWriter, r *http.Request, ses *acceso.Sesion) {
 		var p struct {

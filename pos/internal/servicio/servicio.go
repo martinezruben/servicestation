@@ -125,6 +125,7 @@ func (s *Servicio) Arrancar(ctx context.Context) {
 		s.fcc = c
 		s.mu.Unlock()
 		s.bus.Publicar("conexion.estado", "", map[string]bool{"fusion_conectado": true})
+		s.leerPreciosFusion(c)
 		s.reconciliar(c)
 		s.procesar(ctx, c)
 		s.mu.Lock()
@@ -149,6 +150,7 @@ func (s *Servicio) procesar(ctx context.Context, c fcc.Conector) {
 	for {
 		select {
 		case <-t.C:
+			s.leerPreciosFusion(c)
 			s.reconciliar(c)
 		case <-ctx.Done():
 			return

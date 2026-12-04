@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"estacion/pos/internal/almacen"
@@ -17,8 +18,9 @@ import (
 // precios del POS cambia solo cuando el Fusion confirma.
 
 var (
-	ErrOrden       = errors.New("orden de precio no válida")
-	ErrOrdenEstado = errors.New("la orden ya no se puede cancelar")
+	ErrOrden          = errors.New("orden de precio no válida")
+	ErrOrdenEstado    = errors.New("la orden ya no se puede cancelar")
+	ErrNombreProducto = errors.New("el nombre del producto debe tener de 2 a 40 caracteres")
 )
 
 // OrdenEvento es el cuerpo de `precios.orden`.
@@ -243,3 +245,65 @@ func (s *Servicio) falloOrden(o *almacen.OrdenPrecio, intento int, err error, co
 }
 
 func fmtTs(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
+
+// leerPreciosFusion trae del Fusion el producto y el precio vigentes y actualiza la lista del POS (panel y app).
+// Se ejecuta al conectar y cada minuto: el Fusion manda; el POS solo conserva el NOMBRE que se le puso al producto
+// (el Fusion no lo da: los productos nuevos entran como "Producto N" hasta que se nombran). Si el Fusion no responde,
+// la lista queda como estaba y se avisa en el registro.
+func (s *Servicio) leerPreciosFusion(c fcc.Conector) {
+	leidos, err := c.Precios()
+	if err != nil {
+		s.log.Warn("precios: no se pudieron leer del Fusion", "err", err)
+		return
+	}
+	prev, _ := s.alm.Precios()
+	actual := map[int]almacen.Precio{}
+	for _, p := range prev {
+		actual[p.Producto] = p
+	}
+	cambio := false
+	for prod, precio := range leidos {
+		p, existe := actual[prod]
+		if existe && math.Abs(p.Precio-precio) < 0.0005 {
+			continue
+		}
+		nombre := p.Nombre
+		if nombre == "" {
+			nombre = fmt.Sprintf("Producto %d", prod)
+		}
+		if err := s.alm.FijarPrecio(prod, nombre, precio, "fusion"); err != nil {
+			s.log.Error("precios: no se pudo guardar el precio leído del Fusion", "producto", prod, "err", err)
+			continue
+		}
+		cambio = true
+	}
+	if cambio {
+		if lista, err := s.alm.Precios(); err == nil {
+			s.bus.Publicar("precios.actualizados", "", lista)
+		}
+	}
+}
+
+// NombrarProducto cambia solo el nombre que el POS muestra para un producto del Fusion (no toca el precio del Fusion).
+func (s *Servicio) NombrarProducto(producto int, nombre string) error {
+	nombre = strings.TrimSpace(nombre)
+	if n := len([]rune(nombre)); n < 2 || n > 40 {
+		return ErrNombreProducto
+	}
+	prev, err := s.alm.Precios()
+	if err != nil {
+		return err
+	}
+	for _, p := range prev {
+		if p.Producto == producto {
+			if err := s.alm.FijarPrecio(producto, nombre, p.Precio, p.Por); err != nil {
+				return err
+			}
+			if lista, err := s.alm.Precios(); err == nil {
+				s.bus.Publicar("precios.actualizados", "", lista)
+			}
+			return nil
+		}
+	}
+	return almacen.ErrNoExiste // el producto aparece cuando el POS lo lee del Fusion
+}

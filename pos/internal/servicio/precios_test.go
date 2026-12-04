@@ -77,8 +77,11 @@ func TestOrdenInmediataSeAplicaYConfirma(t *testing.T) {
 		t.Fatalf("auditoría incompleta: %+v", o)
 	}
 	ps, _ := s.Precios()
-	if len(ps) != 1 || ps[0].Precio != 295.5 || ps[0].Nombre != "Gasolina Premium" || ps[0].Por != "host1" {
+	if p := precioDe(ps, 3); p == nil || p.Precio != 295.5 || p.Nombre != "Gasolina Premium" || p.Por != "host1" {
 		t.Fatalf("la lista debía cambiar al confirmar: %+v", ps)
+	}
+	if p := precioDe(ps, 6); p == nil || p.Precio != 5 || p.Por != "fusion" {
+		t.Fatalf("los demás productos siguen como los leyó el Fusion: %+v", ps)
 	}
 	// el surtidor cobra el precio nuevo de punta a punta
 	v, err := s.CrearVenta(Pedido{RequestID: "r1", Cara: 1, Producto: 3, FormaPago: "efectivo", Monto: 295.5, Operador: "u"})
@@ -117,7 +120,7 @@ func TestOrdenProgramadaEsperaSuHora(t *testing.T) {
 	if o, _ := s.Orden("o1"); o.Estado != almacen.OrdProgramada {
 		t.Fatalf("no debía aplicarse antes de su hora: %s", o.Estado)
 	}
-	if ps, _ := s.Precios(); len(ps) != 0 {
+	if ps, _ := s.Precios(); !sinCambios(ps, 3) {
 		t.Fatalf("la lista no debe cambiar antes: %+v", ps)
 	}
 	o := esperarOrden(t, s, "o1", almacen.OrdAplicada)
@@ -303,7 +306,7 @@ func TestFusionRechazaProductoDesconocidoFallaDeInmediato(t *testing.T) {
 	if o.Estado != almacen.OrdFallida || o.Intentos != 1 || o.Motivo == "" {
 		t.Fatalf("BADPROD es permanente: %+v", o)
 	}
-	if ps, _ := s.Precios(); len(ps) != 0 {
+	if ps, _ := s.Precios(); !sinCambios(ps, 3) {
 		t.Fatalf("la lista no debe cambiar: %+v", ps)
 	}
 }
@@ -321,7 +324,7 @@ func TestSinConfirmacionReintentaYFallaAlAgotar(t *testing.T) {
 	if o.Estado != almacen.OrdFallida || o.Intentos != 3 {
 		t.Fatalf("debía agotar 3 intentos: %+v", o)
 	}
-	if ps, _ := s.Precios(); len(ps) != 0 {
+	if ps, _ := s.Precios(); !sinCambios(ps, 3) {
 		t.Fatalf("nunca se da por aplicada sin verificar: %+v", ps)
 	}
 }
@@ -369,5 +372,82 @@ func TestProtocoloSinCambioDePrecioFallaDeInmediato(t *testing.T) {
 	s.procesarOrdenes(time.Now())
 	if o, _ := s.Orden("o1"); o.Estado != almacen.OrdFallida || o.Intentos != 1 {
 		t.Fatalf("%+v", o)
+	}
+}
+
+func precioDe(ps []almacen.Precio, prod int) *almacen.Precio {
+	for i := range ps {
+		if ps[i].Producto == prod {
+			return &ps[i]
+		}
+	}
+	return nil
+}
+
+// la lista sigue como la leyó el Fusion (5 y por "fusion"): ninguna orden la tocó
+func sinCambios(ps []almacen.Precio, prod int) bool {
+	p := precioDe(ps, prod)
+	return p != nil && p.Precio == 5 && p.Por == "fusion"
+}
+
+func TestLeePreciosYProductosDelFusionAlConectar(t *testing.T) {
+	f := nuevoFalso()
+	f.precios = map[int]float64{3: 295.5, 6: 250, 8: 210}
+	s, _ := servicioFalso(t, f, Config{})
+	var ps []almacen.Precio
+	for i := 0; i < 50 && len(ps) != 3; i++ {
+		ps, _ = s.Precios()
+		time.Sleep(100 * time.Millisecond)
+	}
+	if len(ps) != 3 || ps[0].Producto != 3 || ps[0].Precio != 295.5 || ps[0].Nombre != "Producto 3" || ps[0].Por != "fusion" {
+		t.Fatalf("al conectar debe leer producto y precio del Fusion: %+v", ps)
+	}
+}
+
+func TestPrecioCambiadoEnElFusionLlegaAlPOSYConservaElNombre(t *testing.T) {
+	f := nuevoFalso()
+	s, _ := servicioFalso(t, f, Config{})
+	for i := 0; i < 50 && precioDe(mustPrecios(s), 3) == nil; i++ {
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err := s.NombrarProducto(3, "Gasolina Premium"); err != nil {
+		t.Fatal(err)
+	}
+	f.precios[3] = 301 // alguien lo cambió en el Fusion, fuera del POS
+	s.leerPreciosFusion(f)
+	if p := precioDe(mustPrecios(s), 3); p == nil || p.Precio != 301 || p.Nombre != "Gasolina Premium" || p.Por != "fusion" {
+		t.Fatalf("debe reflejar el precio del Fusion y conservar el nombre: %+v", p)
+	}
+	// el Fusion deja de responder: la lista queda como estaba, no se borra ni se inventa nada
+	g := &sinPrecios{Conector: f}
+	s.leerPreciosFusion(g)
+	if p := precioDe(mustPrecios(s), 3); p == nil || p.Precio != 301 {
+		t.Fatalf("sin respuesta del Fusion la lista no cambia: %+v", p)
+	}
+}
+
+type sinPrecios struct{ fcc.Conector }
+
+func (sinPrecios) Precios() (map[int]float64, error) { return nil, errors.New("sin respuesta") }
+
+func mustPrecios(s *Servicio) []almacen.Precio { ps, _ := s.Precios(); return ps }
+
+func TestNombrarProducto(t *testing.T) {
+	f := nuevoFalso()
+	s, _ := servicioFalso(t, f, Config{})
+	for i := 0; i < 50 && precioDe(mustPrecios(s), 3) == nil; i++ {
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err := s.NombrarProducto(3, "x"); !errors.Is(err, ErrNombreProducto) {
+		t.Fatalf("nombre corto: %v", err)
+	}
+	if err := s.NombrarProducto(99, "Diesel"); !errors.Is(err, almacen.ErrNoExiste) {
+		t.Fatalf("producto que el Fusion no tiene: %v", err)
+	}
+	if err := s.NombrarProducto(3, "Gasoil"); err != nil {
+		t.Fatal(err)
+	}
+	if p := precioDe(mustPrecios(s), 3); p.Nombre != "Gasoil" || p.Precio != 5 {
+		t.Fatalf("solo cambia el nombre: %+v", p)
 	}
 }
