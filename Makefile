@@ -1,4 +1,4 @@
-.PHONY: test build e2e-bos ui-panel
+.PHONY: test build e2e-bos ui-panel app-terminal
 test:
 	cd pos && go test -race -count=1 ./...
 	cd simuladores/fcc && go test -race -count=1 ./...
@@ -14,3 +14,6 @@ e2e-bos: ## prueba de extremo a extremo del modo BOS: binario del POS contra bin
 
 ui-panel: ## pruebas de interfaz del panel (Playwright contra bin/pos + bin/sim-fcc; puertos 24710 y 28080)
 	herramientas/ui-panel/run.sh
+
+app-terminal: ## app Android de pista: pruebas unitarias + APK de depuración (requiere JDK 17 y Android SDK 35)
+	cd app-terminal && ./gradlew --no-daemon testDebugUnitTest assembleDebug
