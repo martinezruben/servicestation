@@ -100,6 +100,7 @@ func Parsear(b []byte) ([]Tanque, error) {
 				return nil, fmt.Errorf("tg: valor del tanque %d: %w", num, err)
 			}
 			x := float64(math.Float32frombits(uint32(v)))
+			x = math.Round(x*1000) / 1000 // float32 → 3 decimales (sin ruido tipo 0.10000000149)
 			if math.IsNaN(x) || math.IsInf(x, 0) {
 				return nil, fmt.Errorf("tg: valor no numérico en el tanque %d", num)
 			}
