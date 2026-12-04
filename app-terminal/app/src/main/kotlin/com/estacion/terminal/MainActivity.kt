@@ -4,6 +4,9 @@ import android.content.Context
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -41,6 +44,21 @@ class Config(ctx: Context) {
 }
 
 class MainActivity : ComponentActivity() {
+    /**
+     * Modo quiosco (§3): pantalla completa inmersiva y lock task. Con el equipo como Device Owner (MDM) el bloqueo es
+     * silencioso; sin él Android pide fijar la pantalla (screen pinning) y el operario aún puede salir con un gesto.
+     */
+    private fun entrarEnQuiosco() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(WindowInsetsCompat.Type.systemBars())
+        }
+        try { startLockTask() } catch (_: Exception) { /* sin permiso de lock task: se sigue en pantalla completa */ }
+    }
+
+    override fun onResume() { super.onResume(); entrarEnQuiosco() }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE) // sin capturas con el PIN

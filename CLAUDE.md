@@ -4,7 +4,7 @@ Dueño: Ruben (Santo Domingo). Idioma de trabajo: **español**. Respuestas corta
 
 ## Qué se construye
 - **POS de estación** (`pos/`, Go): único dueño del Fusion FCC (Wayne, IFSF FDC), TG Veeder-Root, pagos, e-CF DGII, impresión, sync con host maestro.
-- **App de terminal de pista** (Android, Sunmi V2/H10, impresora 58 mm; `app-terminal/`, ver su README): extensión del POS. PIN → inicio → nueva venta → surtidor abre → cuelga → cobra → imprime. v0.1: flujo completo con 27 pruebas JVM y APK de depuración (`make app-terminal`, CI `app-terminal`); sin probar en equipo; faltan adaptadores Sunmi/H10, e-CF, WebSocket, quiosco y TLS fijado.
+- **App de terminal de pista** (Android, Sunmi V2/H10, impresora 58 mm; `app-terminal/`, ver su README): extensión del POS. PIN → inicio → nueva venta → surtidor abre → cuelga → cobra → imprime. v0.2: flujo completo, WebSocket y modo quiosco, 30 pruebas JVM y APK de depuración (`make app-terminal`, CI `app-terminal`); sin probar en equipo; faltan adaptadores Sunmi/H10, e-CF, batería al POS y TLS fijado.
 - **Panel de estación** (web, hasta 20 caras; `pos/cmd/pos/panel/`, HTML+CSS+JS sin build, embebido en el binario del POS y servido en `/panel/`; ver sección Panel) y **host maestro** (Go + PostgreSQL).
 - Pagos: efectivo, tarjeta (terminales AZUL/CardNET arrancados por el POS), crédito, flota (delegación vía FCC con transacción marcada).
 - Stack: Go, SQLite WAL `synchronous=FULL` (modernc, un solo escritor), PostgreSQL (host), Kotlin/Compose, TypeScript, OpenAPI.

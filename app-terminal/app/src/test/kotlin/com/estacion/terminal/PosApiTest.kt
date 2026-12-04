@@ -7,6 +7,10 @@ import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.SocketPolicy
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import kotlinx.coroutines.flow.toList
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -68,5 +72,19 @@ class PosApiTest {
     @Test fun estadoNoNecesitaSesion() = runBlocking {
         srv.enqueue(ok("""{"fusion_conectado":true}"""))
         assertTrue(api.estado()); assertNull(srv.takeRequest().getHeader("Authorization"))
+    }
+
+    @Test fun eventosLeeVentaEstadoPorWebSocketConCabeceras() = runBlocking {
+        srv.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                webSocket.send("""{"tipo":"hola","seq":1,"perdido":false}""")
+                webSocket.send("""{"seq":2,"tipo":"venta.estado","datos":{"id":"v9","cara":1,"estado":"COLGADA"}}""")
+                webSocket.send("basura que no es json")
+                webSocket.close(1000, "fin")
+            }
+        }))
+        val lista = api.eventos().toList()
+        assertEquals(listOf("hola" to null, "venta.estado" to "v9"), lista.map { it.tipo to it.ventaId })
+        assertEquals("tk_clave", srv.takeRequest().getHeader("X-Terminal-Key"))
     }
 }
