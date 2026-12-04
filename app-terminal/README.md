@@ -15,7 +15,7 @@ Hecho y probado con pruebas JVM (38):
 - `ui`: Compose (tema oscuro, botones ≥ 56 dp, color + icono), pantalla de configuración inicial (URL del POS y clave `pos admin nueva-terminal -tipo pista`, guardadas con EncryptedSharedPreferences), `FLAG_SECURE` (sin capturas con el PIN).
 
 ## Pendiente (no se pudo hacer sin equipo o sin API del POS)
-- **Adaptadores `SunmiPrinter` / `H10Printer`**: necesitan el equipo real y su SDK; `Impresoras.paraDispositivo` devuelve `SinImpresora` y la app avisa sin cerrar la venta. Confirmar el modelo (¿"V10"?, docs §3.1).
+- **`H10Printer` hecho, sin probar en un H10** (servicio de Senraise `recieptservice.com.recieptservice`, `printEpson`, sin corte; mismo patrón que coupons_android, que ya imprime ahí): se elige si el servicio está instalado. Falta probarlo en el equipo (¿abre el servicio?, ¿salen bien ñ y tildes en CP858?). **`SunmiPrinter`** sigue pendiente: `Impresoras.paraDispositivo` devuelve `SinImpresora` en otros equipos y la app avisa sin cerrar la venta. Confirmar el modelo (¿"V10"?, docs §3.1).
 - **Comprobante fiscal (e-CF, QR, código de seguridad)**: el POS aún no lo emite; hoy se imprime un comprobante interno. Reimpresión, correo y QR: `POST /v1/ventas/{id}/reimpresion` todavía responde 404.
 - `venta.avance` (monto/volumen en curso): el POS aún no lo emite; mientras tanto el avance sale del sondeo.
 - Pago con tarjeta/flota en la app (el POS aún no cobra con terminal bancario); TLS con certificado fijado (hoy `usesCleartextTraffic` para el laboratorio); nivel de batería hacia el POS.

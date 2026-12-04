@@ -31,13 +31,13 @@ class EscPosPrinter(private val salida: () -> OutputStream) : ReceiptPrinter {
 object EscPos {
     private val CP858: Charset = Charset.forName("IBM00858")
 
-    fun codificar(lineas: List<String>): ByteArray {
+    fun codificar(lineas: List<String>, corte: Boolean = true): ByteArray {
         val b = java.io.ByteArrayOutputStream()
         b.write(byteArrayOf(0x1B, 0x40))              // ESC @ : reinicia
         b.write(byteArrayOf(0x1B, 0x74, 19))          // ESC t 19 : página CP858 (acentos y ñ)
         lineas.forEach { b.write((it + "\n").toByteArray(CP858)) }
         b.write(byteArrayOf(0x0A, 0x0A, 0x0A))        // avance de papel
-        b.write(byteArrayOf(0x1D, 0x56, 0x42, 0x00))  // GS V B 0 : corte parcial
+        if (corte) b.write(byteArrayOf(0x1D, 0x56, 0x42, 0x00))  // GS V B 0 : corte parcial (las integradas no tienen cortador)
         return b.toByteArray()
     }
 }
@@ -79,9 +79,10 @@ object Recibo58 {
 }
 
 /**
- * Elige el adaptador por modelo (§8). PENDIENTE: SunmiPrinter (servicio de impresión de Sunmi) y H10Printer (SDK por confirmar)
- * necesitan el equipo real; mientras tanto devuelven SinImpresora y la app avisa sin cerrar la venta.
+ * Elige el adaptador por equipo (§8). H10 (Senraise): se detecta por el servicio de impresión instalado (`H10Printer`).
+ * PENDIENTE: SunmiPrinter (necesita el equipo); mientras tanto devuelve SinImpresora y la app avisa sin cerrar la venta.
  */
 object Impresoras {
-    fun paraDispositivo(fabricante: String, modelo: String): ReceiptPrinter = SinImpresora
+    fun paraDispositivo(contexto: android.content.Context, fabricante: String, modelo: String): ReceiptPrinter =
+        if (H10Printer.instalado(contexto)) H10Printer(ServicioSenraise(contexto.applicationContext)) else SinImpresora
 }
