@@ -111,6 +111,13 @@ func (c *Cliente) pulso(eco string) error {
 		id = strconv.FormatInt(time.Now().Unix()-1767225600, 10) // segundos desde 2026-01-01: creciente entre conexiones
 	}
 	Registro.Debug("fdc: latido POS_Ready", "message_id", id, "modo", ModoLatido)
+	if strings.Contains(ModoLatido, "sr") { // variante: el latido como ServiceRequest (el Fusion lo valida así)
+		tipo := "POS_Ready"
+		if strings.Contains(ModoLatido, "sr2") {
+			tipo = "POSReady"
+		}
+		return c.enviar(fmt.Sprintf(`<?xml version="1.0" encoding="utf-8" ?><ServiceRequest RequestType="%s" ApplicationSender="%s" WorkstationID="%s" RequestID="%s" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><POSdata><POSTimeStamp>%s</POSTimeStamp></POSdata></ServiceRequest>`, tipo, c.app, c.ws, fmt.Sprintf("%08d", c.n.Add(1)), time.Now().Format("2006-01-02T15:04:05")))
+	}
 	x := fmt.Sprintf(`<?xml version="1.0" encoding="utf-8" ?><FDCMessage MessageType="POS_Ready" ApplicationSender="%s" WorkstationID="%s" MessageID="%s"><POSdata><POSTimeStamp>%s</POSTimeStamp></POSdata></FDCMessage>`, c.app, c.ws, id, time.Now().Format("2006-01-02T15:04:05"))
 	return c.enviar(x)
 }
@@ -160,7 +167,7 @@ func (c *Cliente) latido() {
 var Registro = slog.Default()
 
 // ModoLatido (diagnóstico, flag -fdc-latido): "" = POS_Ready cada 10 s con contador propio;
-// "eco" = además responde cada FDC_Ready con el mismo MessageID; "rapido" = POS_Ready cada 3 s; "peticion" = GetFPState cada 5 s; "tiempo" = MessageID creciente
+// "eco" = además responde cada FDC_Ready con el mismo MessageID; "rapido" = POS_Ready cada 3 s; "peticion" = GetFPState cada 5 s; "sr" = latido como ServiceRequest RequestType=POS_Ready; "sr2" = RequestType=POSReady; "tiempo" = MessageID creciente
 // entre conexiones; "eco+tiempo" = ambos (eco manda).
 var ModoLatido = ""
 
