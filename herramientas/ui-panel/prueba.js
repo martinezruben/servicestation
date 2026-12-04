@@ -76,6 +76,16 @@ async function api(metodo, ruta, token, cuerpo) {
   assert.equal(vs.data.ventas[0].monto, 750);
   paso('cobro desde el panel: venta CERRADA por RD$ 750');
 
+  // 5b. reporte de ventas: la venta cobrada aparece y el CSV se descarga
+  await p.click('nav button:has-text("Reportes")');
+  await p.waitForSelector('tr.total');
+  assert.match(await p.locator('tr.total').innerText(), /750\.00/);
+  await p.selectOption('main select', 'pago');
+  await p.waitForSelector('td:has-text("efectivo")');
+  const [descarga] = await Promise.all([p.waitForEvent('download'), p.click('button:has-text("Descargar CSV")')]);
+  assert.match(descarga.suggestedFilename(), /^ventas-pago-\d{4}-\d{2}-\d{2}-a-\d{4}-\d{2}-\d{2}\.csv$/);
+  paso('reporte de ventas por método de pago y descarga de CSV');
+
   // 6. las demás vistas cargan con datos del POS
   for (const [boton, texto] of [['Lecturas', 'Lecturas de totalizadores'], ['Sync', 'Sincronización y conexiones'], ['Config', 'Configuración del FCC'],
     ['Ventas', 'Ventas'], ['Turnos', 'Mi turno'], ['Precios', 'Precios'], ['Accesos', 'Usuarios']]) {
