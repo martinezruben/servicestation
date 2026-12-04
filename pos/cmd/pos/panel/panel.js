@@ -98,24 +98,12 @@ function dispositivoWeb() {
 function pantallaClave(error) {
   detenerRefresco();
   const campo = h('input', { type: 'password', autocomplete: 'off', required: true, 'aria-label': 'Clave del panel' });
-  const codigo = h('input', { type: 'text', inputMode: 'numeric', autocomplete: 'off', maxLength: 6, placeholder: '000000', 'aria-label': 'Código de registro de 6 dígitos' });
-  const banda2 = h('div', { role: 'alert' });
-  const registrar = async () => {
-    const r = await api('POST', '/terminales/registro', { dispositivo: dispositivoWeb(), codigo: codigo.value });
-    codigo.value = '';
-    if (!r.ok) { banda2.className = 'error-banda'; banda2.textContent = msgError(r); return; }
-    S.clave = r.data.clave; guardar('panel_clave', S.clave); // la clave la generó el POS; no se muestra
-    pantallaPIN('');
-  };
-  codigo.addEventListener('input', () => { codigo.value = codigo.value.replace(/\D/g, ''); if (codigo.value.length === 6) registrar(); });
+  const registro = h('div'); // solo en modo BOS: registrar este navegador con el código de 6 dígitos
   app.replaceChildren(h('div', { class: 'login tarjeta' },
     h('h1', null, 'Panel de estación'),
-    h('p', null, 'Esta pantalla debe ser una terminal registrada. Registra este navegador con el código que da el POS (Accesos → Registrar esta terminal), o escribe la clave de la terminal.'),
+    h('p', null, 'Esta pantalla es una terminal registrada en el POS. Escribe su clave una sola vez; queda guardada en este navegador.'),
     error && h('div', { class: 'error-banda', role: 'alert' }, error),
-    h('p', { class: 'nota' }, 'ID de este navegador (se da de alta en el BOS): ', h('b', { class: 'id-dispositivo' }, dispositivoWeb())),
-    banda2,
-    h('label', { class: 'campo' }, 'Código de registro (6 dígitos)', codigo),
-    h('hr'),
+    registro,
     h('form', { onsubmit: async e => {
         e.preventDefault();
         S.clave = campo.value.trim(); guardar('panel_clave', S.clave);
@@ -123,7 +111,26 @@ function pantallaClave(error) {
       } },
       h('label', { class: 'campo' }, 'Clave de la terminal', campo),
       h('button', { class: 'btn primario', type: 'submit' }, 'Continuar'))));
-  codigo.focus();
+  campo.focus();
+  // Con BOS las terminales se crean allá y se registran con un código; sin BOS (modo autónomo) basta la clave tk_ de arriba.
+  api('GET', '/estado').then(r => {
+    if (!r.ok || !r.data || !r.data.modo_bos || !document.body.contains(campo)) return;
+    const codigo = h('input', { type: 'text', inputMode: 'numeric', autocomplete: 'off', maxLength: 6, placeholder: '000000', 'aria-label': 'Código de registro de 6 dígitos' });
+    const banda2 = h('div', { role: 'alert' });
+    const registrar = async () => {
+      const x = await api('POST', '/terminales/registro', { dispositivo: dispositivoWeb(), codigo: codigo.value });
+      codigo.value = '';
+      if (!x.ok) { banda2.className = 'error-banda'; banda2.textContent = msgError(x); return; }
+      S.clave = x.data.clave; guardar('panel_clave', S.clave); // la clave la generó el POS; no se muestra
+      pantallaPIN('');
+    };
+    codigo.addEventListener('input', () => { codigo.value = codigo.value.replace(/\D/g, ''); if (codigo.value.length === 6) registrar(); });
+    registro.replaceChildren(
+      h('p', { class: 'nota' }, 'Modo BOS: da de alta este navegador en el BOS con este ID y registra con el código (Accesos → Registrar esta terminal): ', h('b', { class: 'id-dispositivo' }, dispositivoWeb())),
+      banda2,
+      h('label', { class: 'campo' }, 'Código de registro (6 dígitos)', codigo),
+      h('hr'));
+  });
 }
 
 function pantallaPIN(aviso) {

@@ -20,4 +20,4 @@ Regla: **solo una terminal registrada puede usarse**. Las terminales (apps de pi
 
 ## Identificador de la terminal
 - **App Android**: `serial:<serial>` si Android deja leerlo (Android 10+ lo exige privilegiado), si no `android:<ANDROID_ID>`. Se muestra en pantalla para copiarlo al BOS tal cual. *Sin probar en equipo; el ANDROID_ID cambia con un restablecimiento de fábrica.*
-- **Panel (navegador)**: `web:<12 hex>` generado y guardado en este navegador; se muestra en la pantalla de clave/registro. Se borra si se limpia el almacenamiento del navegador (habrá que dar de alta de nuevo).
+- **Panel (navegador)**: `web:<12 hex>` generado y guardado en este navegador; se muestra en la pantalla de clave **solo en modo BOS**; sin BOS (modo autónomo) el panel usa la clave `tk_…` de `pos admin nueva-terminal -tipo panel`. Se borra si se limpia el almacenamiento del navegador (habrá que dar de alta de nuevo).
