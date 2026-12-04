@@ -102,17 +102,23 @@ func (c *Cliente) enviar(x string) error {
 }
 
 // pulso envía un POS_Ready (mensaje de vida del POS).
-func (c *Cliente) pulso() error {
-	id := c.n.Add(1)
-	Registro.Debug("fdc: latido POS_Ready")
-	x := fmt.Sprintf(`<?xml version="1.0" encoding="utf-8" ?><FDCMessage MessageType="POS_Ready" ApplicationSender="%s" WorkstationID="%s" MessageID="%d"><POSdata><POSTimeStamp>%s</POSTimeStamp></POSdata></FDCMessage>`, c.app, c.ws, id, time.Now().Format("2006-01-02T15:04:05"))
+func (c *Cliente) pulso(eco string) error {
+	id := strconv.FormatUint(c.n.Add(1), 10)
+	switch {
+	case eco != "" && strings.Contains(ModoLatido, "eco"):
+		id = eco // mismo MessageID que el FDC_Ready al que se responde
+	case strings.Contains(ModoLatido, "tiempo"):
+		id = strconv.FormatInt(time.Now().Unix()-1767225600, 10) // segundos desde 2026-01-01: creciente entre conexiones
+	}
+	Registro.Debug("fdc: latido POS_Ready", "message_id", id, "modo", ModoLatido)
+	x := fmt.Sprintf(`<?xml version="1.0" encoding="utf-8" ?><FDCMessage MessageType="POS_Ready" ApplicationSender="%s" WorkstationID="%s" MessageID="%s"><POSdata><POSTimeStamp>%s</POSTimeStamp></POSdata></FDCMessage>`, c.app, c.ws, id, time.Now().Format("2006-01-02T15:04:05"))
 	return c.enviar(x)
 }
 
 // latido manda POS_Ready apenas hay sesión y luego cada Latido. El Fusion cierra la sesión
 // a los ~30 s si no lo considera válido (visto en el laboratorio con el POS real).
 func (c *Cliente) latido() {
-	if err := c.pulso(); err != nil {
+	if err := c.pulso(""); err != nil {
 		c.Cerrar()
 		return
 	}
@@ -123,7 +129,7 @@ func (c *Cliente) latido() {
 		case <-c.cerrado:
 			return
 		case <-t.C:
-			if err := c.pulso(); err != nil {
+			if err := c.pulso(""); err != nil {
 				Registro.Warn("fdc: no se pudo enviar el latido", "err", err)
 				c.Cerrar()
 				return
@@ -134,6 +140,11 @@ func (c *Cliente) latido() {
 
 // Registro recibe los avisos de diagnóstico del cliente FDC (main lo reemplaza por el del POS).
 var Registro = slog.Default()
+
+// ModoLatido (diagnóstico, flag -fdc-latido): "" = POS_Ready cada 10 s con contador propio;
+// "eco" = además responde cada FDC_Ready con el mismo MessageID; "tiempo" = MessageID creciente
+// entre conexiones; "eco+tiempo" = ambos (eco manda).
+var ModoLatido = ""
 
 func recortar(s string) string {
 	if len(s) > 400 {
@@ -195,6 +206,11 @@ func (c *Cliente) leer() {
 			fin := strings.Index(s[j:], ">")
 			for _, m := range reAttr.FindAllStringSubmatch(s[j:j+fin], -1) {
 				attrs[m[1]] = m[2]
+			}
+			if attrs["MessageType"] == "FDC_Ready" && strings.Contains(ModoLatido, "eco") {
+				if err := c.pulso(attrs["MessageID"]); err != nil {
+					return
+				}
 			}
 			select {
 			case c.Eventos <- Evento{Tipo: attrs["MessageType"], XML: s}:
