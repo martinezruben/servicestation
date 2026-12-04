@@ -74,7 +74,7 @@ class MainActivity : ComponentActivity() {
                     val scope = rememberCoroutineScope()
                     val ctl = remember {
                         Controlador(
-                            PosApi(config.url!!, config.clave!!), scope, config.almacen, Impresoras.paraDispositivo(android.os.Build.MANUFACTURER, android.os.Build.MODEL),
+                            PosApi(config.url!!, config.clave!!), scope, config.almacen, Impresoras.paraDispositivo(applicationContext, android.os.Build.MANUFACTURER, android.os.Build.MODEL),
                             config.estacion, ahora = { SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.US).format(Date()) },
                         )
                     }
