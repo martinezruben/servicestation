@@ -21,7 +21,7 @@ data class Sesion(
 data class Cara(val cara: Int, val estado: String = "", val ocupada: Boolean = false, val disponible: Boolean = false)
 
 @Serializable
-data class Precio(val producto: Int, val nombre: String, val precio: Double)
+data class Precio(val producto: Int, val nombre: String, val precio: Double, val actualizado: String = "")
 
 @Serializable
 data class Venta(
@@ -33,6 +33,9 @@ data class Venta(
     val volumen: Double = 0.0,
     val precio: Double = 0.0,
     val anomalia: String? = null,
+    val producto: Int = 0,
+    @SerialName("monto_pedido") val montoPedido: Double = 0.0,
+    val creada: String = "",
 ) {
     /** Estados en los que el POS ya no cambia la venta. */
     val terminada get() = estado in Estados.TERMINALES

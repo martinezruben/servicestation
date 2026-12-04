@@ -73,3 +73,19 @@ func TestCuadreDelTurnoPorCombustibleYPorCara(t *testing.T) {
 		t.Errorf("sin turno abierto: %d", c)
 	}
 }
+
+func TestVentaTraeProductoYFecha(t *testing.T) {
+	e := nuevoEntorno(t)
+	g := e.gerente()
+	idA, tokA := e.usuario(g, "Pedro", "OPERARIO", "2468", e.pista)
+	e.alm.FijarPrecio(6, "Diesel", 233.9, "t")
+	e.abrirTurno(e.pista, tokA, 1)
+	e.ventaDeProducto("p1", idA, 1, 6, 467.8, 2)
+	c, m, _ := e.llamar("GET", "/v1/ventas/ultima", e.pista, tokA, nil)
+	if c != 200 || m["producto"] != 6.0 || m["creada"] == "" || m["creada"] == nil {
+		t.Fatalf("%d %v", c, m)
+	}
+	if _, ok := m["monto_pedido"]; !ok {
+		t.Error("falta monto_pedido")
+	}
+}

@@ -4,7 +4,11 @@ Extensión del POS (`docs/ARQUITECTURA_APP_TERMINAL.md`): PIN → inicio (últim
 **No habla con el Fusion, la TG ni el host**: todo pasa por la API REST del POS (`contratos/openapi.yaml`). La app pide, el POS decide.
 
 ## Estado (v0.1)
-Hecho y probado con pruebas JVM (30):
+Interfaz según el canvas de diseño de Ruben (`PosAndroid.dc.html`: tema oscuro con vidrio, degradado violeta→azul, cabecera, progreso de 5 pasos, barra de acción). Pantallas: PIN, inicio, precios, reimpresión, surtidor → producto → pago → monto (RD$/gal, teclado) → confirmar, seguimiento (autorizando/abierto/despachando/cobro/listo con el comprobante). Capturas reales sin dispositivo: `./gradlew testDebugUnitTest --tests '*CapturasTest*'` → `app/build/reports/paparazzi/`.
+
+Diferencias con el diseño, por lo que el POS aún no tiene: Tarjeta y Flota deshabilitadas (fases 4 y 5); "Lleno" deshabilitado (confirmar con Wayne cómo preautorizar sin monto); toggle de RNC/E31 deshabilitado (llega con el e-CF); Correo y QR PDF muestran "pendiente" (la reimpresión local sí imprime una copia marcada); el PIN admite 4 a 6 dígitos (tecla OK en lugar de C); sin fuente Inter (usa la del sistema); sin campos de flota/crédito (el POS no los recibe).
+
+Hecho y probado con pruebas JVM (38):
 - `data/PosApi`: cliente REST (OkHttp). `X-Terminal-Key` + token de sesión; `request_id` estable: si la respuesta de `POST /v1/ventas` no llega se reintenta con el **mismo** id (el POS devuelve la venta original).
 - `domain/Controlador`: máquina de pantallas con un solo `Estado` inmutable. PIN, cambio de PIN temporal, inicio con la última venta, nueva venta (cara disponible, combustible de la lista de precios, pago, monto 0–100 000), seguimiento en vivo por WebSocket (`/v1/eventos`: un `venta.estado` de la venta propia dispara la relectura por REST; reconecta solo y relee; sondeo de respaldo cada 10 s, o cada 1,5 s si el socket está caído), cobrar (`venta.cobrar`), cancelar (solo CREADA/AUTORIZADA), "Reconectando…" sin afectar el despacho, retomar la venta en curso al reabrir, cara ocupada → vuelve a elegir cara.
 - `printing`: interfaz `ReceiptPrinter`, comprobante de 32 columnas (`Recibo58`), codificador ESC/POS (CP858), respaldo `EscPosPrinter` sobre cualquier flujo. Si falla la impresión la venta **no se revierte** y se puede reintentar.

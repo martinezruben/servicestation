@@ -21,20 +21,23 @@ import (
 )
 
 type ventaJSON struct {
-	ID         string  `json:"id"`
-	Cara       int     `json:"cara"`
-	Estado     string  `json:"estado"`
-	FormaPago  string  `json:"forma_pago"`
-	Monto      float64 `json:"monto"`
-	Volumen    float64 `json:"volumen"`
-	Precio     float64 `json:"precio"`
-	LecturaIni float64 `json:"lectura_inicial"`
-	LecturaFin float64 `json:"lectura_final"`
-	Anomalia   string  `json:"anomalia,omitempty"`
+	ID          string    `json:"id"`
+	Cara        int       `json:"cara"`
+	Estado      string    `json:"estado"`
+	FormaPago   string    `json:"forma_pago"`
+	Monto       float64   `json:"monto"`
+	Volumen     float64   `json:"volumen"`
+	Precio      float64   `json:"precio"`
+	LecturaIni  float64   `json:"lectura_inicial"`
+	LecturaFin  float64   `json:"lectura_final"`
+	Anomalia    string    `json:"anomalia,omitempty"`
+	Producto    int       `json:"producto"`
+	MontoPedido float64   `json:"monto_pedido"` // preautorizado
+	Creada      time.Time `json:"creada"`
 }
 
 func aJSON(v *almacen.Venta) ventaJSON {
-	return ventaJSON{v.ID, v.Cara, string(v.Estado), v.FormaPago, v.Monto, v.Volumen, v.Precio, v.LecturaIni, v.LecturaFin, v.Anomalia}
+	return ventaJSON{v.ID, v.Cara, string(v.Estado), v.FormaPago, v.Monto, v.Volumen, v.Precio, v.LecturaIni, v.LecturaFin, v.Anomalia, v.Producto, v.MontoPedido, v.Creada}
 }
 
 func responder(w http.ResponseWriter, code int, x any) {
