@@ -39,13 +39,14 @@ func abrirAcceso(ruta string) (*almacen.Almacen, *acceso.Servicio, error) {
 //	pos admin nueva-terminal -db pos.db -nombre "Pista 1" -tipo pista
 func admin(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "uso: pos admin primer-gerente|nueva-terminal [-db archivo] -nombre N [-tipo pista|caja|panel]")
+		fmt.Fprintln(os.Stderr, "uso: pos admin primer-gerente|nueva-terminal|codigo-terminal [-db archivo] -nombre N [-tipo pista|caja|panel] [-id T]")
 		return 2
 	}
 	fs := flag.NewFlagSet(args[0], flag.ExitOnError)
 	db := fs.String("db", "pos.db", "archivo de base de datos")
 	nombre := fs.String("nombre", "", "nombre")
 	tipo := fs.String("tipo", "pista", "tipo de terminal")
+	id := fs.String("id", "", "id de la terminal (codigo-terminal)")
 	fs.Parse(args[1:])
 	alm, acc, err := abrirAcceso(*db)
 	if err != nil {
@@ -68,6 +69,14 @@ func admin(args []string) int {
 			return 1
 		}
 		fmt.Printf("Terminal %q (%s) registrada. id=%s\nClave: %s\n(se muestra una sola vez; se envía en la cabecera X-Terminal-Key)\n", t.Nombre, t.Tipo, t.ID, clave)
+	case "codigo-terminal":
+		// código de registro de 6 dígitos (para registrar el primer panel, antes de poder entrar); -id de la terminal dada de alta en el BOS
+		codigo, vence, err := acc.CodigoLocal(*id)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "error:", err)
+			return 1
+		}
+		fmt.Printf("Código de registro: %s\n(vale hasta %s, un solo uso, 5 intentos; se teclea en la terminal)\n", codigo, vence.Local().Format("15:04:05"))
 	default:
 		fmt.Fprintln(os.Stderr, "comando desconocido:", args[0])
 		return 2

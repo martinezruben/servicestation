@@ -48,7 +48,7 @@ Propuesta:
 
 ## Arranque
 - **Modo autónomo** (sin `-host-url`): igual que hoy; `pos admin primer-gerente`, `pos admin nueva-terminal` y la administración local de usuarios y terminales.
-- **Modo BOS** (con `-host-url`): la API local de usuarios y terminales (`POST/PATCH /v1/usuarios`, `/v1/terminales`, reinicio de PIN) responde 403 `GESTIONADO_POR_BOS`. Solo quedan locales el cambio del propio PIN (`POST /v1/sesion/pin`) y el desbloqueo de una terminal por intentos fallidos.
+- **Modo BOS** (con `-host-url`): la API local de usuarios y terminales (`POST/PATCH /v1/usuarios`, `/v1/terminales`, reinicio de PIN) responde 403 `GESTIONADO_POR_BOS`. Solo quedan locales el cambio del propio PIN (`POST /v1/sesion/pin`), el desbloqueo de una terminal por intentos fallidos y el **registro de la terminal con código de 6 dígitos** (`docs/REGISTRO_TERMINALES.md`: las terminales se crean en el BOS con IP y dispositivo; el POS genera la clave al registrar y solo sube su hash).
 - Un POS nuevo en modo BOS **no deja entrar a nadie hasta su primera sincronización** con usuarios y terminales. No hay gerente de emergencia local (decisión).
 - Los usuarios y terminales locales previos se **desactivan** al primer sync exitoso: no debe quedar una puerta trasera fuera del BOS.
 

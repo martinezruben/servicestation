@@ -40,6 +40,8 @@ type Directorio interface {
 	AplicarAckPIN([]acceso.AckPIN) error
 	Auditoria(desde int64, limite int) ([]acceso.EventoAcceso, error)
 	AplicarTerminales([]acceso.TerminalBOS) (acceso.ResultadoTerminales, error)
+	RegistrosPorSubir() ([]acceso.RegistroTerminal, error)
+	AplicarAckTerminales([]acceso.AckTerminal) error
 }
 
 // Config del cliente. Clave es la clave de la estación (Authorization: Bearer).
@@ -135,6 +137,8 @@ type Solicitud struct {
 	Auditoria          []acceso.EventoAcceso `json:"auditoria,omitempty"`
 	DirectorioRechazos []acceso.RechazoBOS   `json:"directorio_rechazos,omitempty"`
 	CambiosPIN         []acceso.CambioPIN    `json:"cambios_pin,omitempty"`
+	// Terminales registradas en el POS con código (solo el hash de la clave) hasta el ack_terminales.
+	TerminalesRegistradas []acceso.RegistroTerminal `json:"terminales_registradas,omitempty"`
 }
 
 type TurnoAbierto struct {
@@ -172,6 +176,7 @@ type Respuesta struct {
 	CursorPerfiles   string               `json:"cursor_perfiles"`
 	CursorUsuarios   string               `json:"cursor_usuarios"`
 	AckPIN           []acceso.AckPIN      `json:"ack_pin"`
+	AckTerminales    []acceso.AckTerminal `json:"ack_terminales"`
 	Terminales       []acceso.TerminalBOS `json:"terminales"`
 	CursorTerminales string               `json:"cursor_terminales"`
 	AckAuditoria     int64                `json:"ack_auditoria"`
@@ -241,6 +246,9 @@ func (c *Cliente) Ciclo(ctx context.Context) error {
 		if sol.CambiosPIN, err = c.cfg.Directorio.CambiosPIN(); err != nil {
 			return err
 		}
+		if sol.TerminalesRegistradas, err = c.cfg.Directorio.RegistrosPorSubir(); err != nil {
+			return err
+		}
 		for id, m := range c.rechazosDir {
 			sol.DirectorioRechazos = append(sol.DirectorioRechazos, acceso.RechazoBOS{ID: id, Motivo: m})
 		}
@@ -307,6 +315,11 @@ func (c *Cliente) Ciclo(ctx context.Context) error {
 	}
 	if c.cfg.Directorio != nil && len(r.AckPIN) > 0 {
 		if err := c.cfg.Directorio.AplicarAckPIN(r.AckPIN); err != nil {
+			return err
+		}
+	}
+	if c.cfg.Directorio != nil && len(r.AckTerminales) > 0 {
+		if err := c.cfg.Directorio.AplicarAckTerminales(r.AckTerminales); err != nil {
 			return err
 		}
 	}

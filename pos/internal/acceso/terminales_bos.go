@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net"
 	"regexp"
 	"strings"
 )
@@ -11,13 +12,20 @@ import (
 // TerminalBOS: terminal (dispositivo de pista/caja/panel) registrada en el BOS. El BOS genera la clave, la muestra
 // una sola vez y envía solo su hash (sha256 en hexadecimal, el mismo que guarda el POS). Los fallos y el bloqueo por
 // intentos son locales y no se tocan al actualizar.
+//
+// Registro (docs/REGISTRO_TERMINALES.md): el BOS da de alta la terminal con su IP y su identificador de dispositivo
+// (serial o ANDROID_ID) y SIN clave; queda PENDIENTE en el POS hasta registrarla con un código de 6 dígitos. La clave
+// la genera el POS al registrar y solo su hash sube al BOS. `clave_hash` sigue aceptándose (terminal ya registrada
+// o clave puesta por el BOS); si la terminal no trae IP, no se limita por IP.
 type TerminalBOS struct {
-	ID        string `json:"id"`
-	Nombre    string `json:"nombre"`
-	Tipo      string `json:"tipo"`
-	Activa    bool   `json:"activa"`
-	ClaveHash string `json:"clave_hash"`
-	Version   int    `json:"version"`
+	ID          string `json:"id"`
+	Nombre      string `json:"nombre"`
+	Tipo        string `json:"tipo"`
+	Activa      bool   `json:"activa"`
+	ClaveHash   string `json:"clave_hash,omitempty"`
+	IP          string `json:"ip,omitempty"`
+	Dispositivo string `json:"dispositivo,omitempty"`
+	Version     int    `json:"version"`
 }
 
 // ResultadoTerminales resume una aplicación de terminales del BOS.
@@ -69,13 +77,27 @@ func (s *Servicio) AplicarTerminales(ts []TerminalBOS) (ResultadoTerminales, err
 
 func (s *Servicio) aplicarTerminal(t TerminalBOS) (aplicada bool, motivo string, err error) {
 	nombre := strings.TrimSpace(t.Nombre)
-	if t.ID == "" || len([]rune(nombre)) < 2 || len([]rune(nombre)) > 60 || !tiposTerminal[t.Tipo] || t.Version < 1 || !reHash.MatchString(t.ClaveHash) {
+	t.Dispositivo = strings.TrimSpace(t.Dispositivo)
+	if t.ID == "" || len([]rune(nombre)) < 2 || len([]rune(nombre)) > 60 || !tiposTerminal[t.Tipo] || t.Version < 1 || len(t.Dispositivo) > 100 {
 		return false, "terminal inválida", nil
 	}
+	if t.ClaveHash != "" && !reHash.MatchString(t.ClaveHash) {
+		return false, "terminal inválida", nil
+	}
+	if t.IP != "" {
+		ip := net.ParseIP(t.IP)
+		if ip == nil {
+			return false, "IP inválida", nil
+		}
+		t.IP = ip.String()
+	}
+	if t.ClaveHash == "" && (t.IP == "" || t.Dispositivo == "") {
+		return false, "sin clave: la terminal necesita IP y dispositivo para registrarse", nil
+	}
 	err = s.tx(func(tx *sql.Tx) error {
-		var ver int
-		var hash string
-		e := tx.QueryRow(`SELECT version,clave_hash FROM terminales WHERE id=?`, t.ID).Scan(&ver, &hash)
+		var ver, reg int
+		var hash, disp, ipVieja string
+		e := tx.QueryRow(`SELECT version,clave_hash,dispositivo,registrada,ip FROM terminales WHERE id=?`, t.ID).Scan(&ver, &hash, &disp, &reg, &ipVieja)
 		existe := e == nil
 		if e != nil && !errors.Is(e, sql.ErrNoRows) {
 			return e
@@ -87,17 +109,34 @@ func (s *Servicio) aplicarTerminal(t TerminalBOS) (aplicada bool, motivo string,
 		if t.Activa {
 			act = 1
 		}
-		cerrar := existe && (!t.Activa || t.ClaveHash != hash)
+		nueva, registrada := t.ClaveHash, 1
+		switch {
+		case t.ClaveHash != "":
+			// clave puesta por el BOS: queda registrada
+		case !existe, disp != t.Dispositivo, reg == 0:
+			// terminal nueva, o con otro dispositivo (equipo cambiado): pendiente hasta registrarla con un código
+			nueva, registrada = "pendiente:"+t.ID, 0
+		default:
+			nueva = hash // misma terminal registrada: el BOS no manda clave y se conserva la que generó el POS
+		}
+		cerrar := existe && (!t.Activa || nueva != hash)
 		if existe {
-			_, e = tx.Exec(`UPDATE terminales SET nombre=?,tipo=?,activa=?,clave_hash=?,version=?,origen='bos' WHERE id=?`,
-				nombre, t.Tipo, act, t.ClaveHash, t.Version, t.ID)
+			_, e = tx.Exec(`UPDATE terminales SET nombre=?,tipo=?,activa=?,clave_hash=?,ip=?,dispositivo=?,registrada=?,version=?,origen='bos' WHERE id=?`,
+				nombre, t.Tipo, act, nueva, t.IP, t.Dispositivo, registrada, t.Version, t.ID)
+			// un código pendiente no vale si cambió el equipo o la IP, o si se desactivó; un registro por subir no vale si el BOS fijó otra clave
+			if e == nil && (!t.Activa || disp != t.Dispositivo || ipVieja != t.IP) {
+				_, e = tx.Exec(`UPDATE terminales SET codigo_hash='',codigo_vence='',codigo_intentos=0 WHERE id=?`, t.ID)
+			}
+			if e == nil && nueva != hash {
+				_, e = tx.Exec(`UPDATE terminales SET registro_subir=0 WHERE id=?`, t.ID)
+			}
 		} else {
-			_, e = tx.Exec(`INSERT INTO terminales(id,nombre,tipo,clave_hash,activa,version,origen,creada) VALUES(?,?,?,?,?,?,'bos',?)`,
-				t.ID, nombre, t.Tipo, t.ClaveHash, act, t.Version, s.ts())
+			_, e = tx.Exec(`INSERT INTO terminales(id,nombre,tipo,clave_hash,activa,ip,dispositivo,registrada,version,origen,creada) VALUES(?,?,?,?,?,?,?,?,?,'bos',?)`,
+				t.ID, nombre, t.Tipo, nueva, act, t.IP, t.Dispositivo, registrada, t.Version, s.ts())
 		}
 		if e != nil {
 			if strings.Contains(e.Error(), "UNIQUE") {
-				motivo = "clave repetida con otra terminal"
+				motivo = "clave o dispositivo repetido con otra terminal"
 				return errRevertir
 			}
 			return e
@@ -108,7 +147,7 @@ func (s *Servicio) aplicarTerminal(t TerminalBOS) (aplicada bool, motivo string,
 			}
 		}
 		aplicada = true
-		return s.audit(tx, t.ID, "", "bos", "TERMINAL_BOS", fmt.Sprintf("v%d activa=%v", t.Version, t.Activa))
+		return s.audit(tx, t.ID, "", "bos", "TERMINAL_BOS", fmt.Sprintf("v%d activa=%v registrada=%v", t.Version, t.Activa, registrada == 1))
 	})
 	if errors.Is(err, errRevertir) {
 		return false, motivo, nil
@@ -134,12 +173,17 @@ func migrarTerminales(db *sql.DB) error {
 		tiene[nombre] = true
 	}
 	rows.Close()
-	for _, c := range []struct{ n, def string }{{"origen", "TEXT NOT NULL DEFAULT 'local'"}, {"version", "INTEGER NOT NULL DEFAULT 0"}} {
+	for _, c := range []struct{ n, def string }{{"origen", "TEXT NOT NULL DEFAULT 'local'"}, {"version", "INTEGER NOT NULL DEFAULT 0"},
+		// registro por código (docs/REGISTRO_TERMINALES.md); las terminales ya existentes quedan registradas
+		{"ip", "TEXT NOT NULL DEFAULT ''"}, {"dispositivo", "TEXT NOT NULL DEFAULT ''"}, {"registrada", "INTEGER NOT NULL DEFAULT 1"},
+		{"codigo_hash", "TEXT NOT NULL DEFAULT ''"}, {"codigo_vence", "TEXT NOT NULL DEFAULT ''"}, {"codigo_intentos", "INTEGER NOT NULL DEFAULT 0"},
+		{"registro_subir", "INTEGER NOT NULL DEFAULT 0"}, {"registrada_en", "TEXT NOT NULL DEFAULT ''"}} {
 		if !tiene[c.n] {
 			if _, err := db.Exec(`ALTER TABLE terminales ADD COLUMN ` + c.n + ` ` + c.def); err != nil {
 				return err
 			}
 		}
 	}
-	return nil
+	_, err = db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS ux_terminal_dispositivo ON terminales(dispositivo) WHERE dispositivo<>''`)
+	return err
 }

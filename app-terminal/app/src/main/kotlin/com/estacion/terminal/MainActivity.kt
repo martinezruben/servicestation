@@ -19,6 +19,7 @@ import androidx.compose.runtime.setValue
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.estacion.terminal.data.PosApi
+import com.estacion.terminal.data.Registro
 import com.estacion.terminal.domain.Almacen
 import com.estacion.terminal.domain.Controlador
 import com.estacion.terminal.printing.Impresoras
@@ -63,11 +64,12 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE) // sin capturas con el PIN
         val config = Config(this)
+        val dispositivo = Identificador.de(this)
         setContent {
             TemaTerminal {
                 var listo by remember { mutableStateOf(config.url != null && config.clave != null) }
                 if (!listo) {
-                    PantallaConfigurar(config.url.orEmpty()) { url, clave, estacion ->
+                    PantallaConfigurar(config.url.orEmpty(), dispositivo, { url, codigo -> Registro.registrar(url, dispositivo, codigo) }) { url, clave, estacion ->
                         config.url = url; config.clave = clave; config.estacion = estacion; listo = true
                     }
                 } else {

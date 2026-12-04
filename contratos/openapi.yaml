@@ -92,6 +92,36 @@ paths:
               required: [nombre, tipo]
               properties: {nombre: {type: string}, tipo: {type: string, enum: [pista, caja, panel]}}
       responses: {'201': {description: 'terminal y clave'}, '403': {description: "Sin permiso, o modo BOS (codigo GESTIONADO_POR_BOS: las terminales se registran en el BOS)"}}
+  /v1/terminales/registro:
+    post:
+      summary: "Registrar esta terminal con el código de 6 dígitos (sin sesión; docs/REGISTRO_TERMINALES.md)"
+      description: |
+        La terminal manda su `dispositivo` y el código que el POS mostró en "Registrar esta terminal". El POS comprueba
+        que el dispositivo esté dado de alta en el BOS, que la petición llegue desde la IP registrada y que el código
+        sea el vigente (6 dígitos, un solo uso, 5 min, 5 intentos). Devuelve la clave de la terminal UNA sola vez.
+      security: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [dispositivo, codigo]
+              properties: {dispositivo: {type: string}, codigo: {type: string, pattern: '^[0-9]{6}$'}}
+      responses:
+        '201': {description: "terminal y clave"}
+        '401': {description: "CODIGO_INVALIDO (incorrecto, vencido o anulado por intentos)"}
+        '403': {description: "IP_NO_COINCIDE (la IP no es la registrada en el BOS)"}
+        '404': {description: "TERMINAL_NO_DADA_DE_ALTA"}
+  /v1/terminales/{id}/codigo:
+    post:
+      summary: "Registrar esta terminal: genera el código de 6 dígitos (gerente)"
+      security: [{sesion: []}]
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses:
+        '201': {description: "codigo, vence, vence_en_s"}
+        '403': {description: "Sin permiso"}
+        '404': {description: "No existe o está inactiva"}
+        '409': {description: "SIN_DISPOSITIVO: la terminal no trae IP y dispositivo del BOS"}
   /v1/terminales/{id}:
     patch:
       summary: "Activar o desactivar una terminal (solo gerente)"

@@ -56,6 +56,11 @@ type Terminal struct {
 	Activa         bool      `json:"activa"`
 	Fallos         int       `json:"fallos"`
 	BloqueadaHasta time.Time `json:"bloqueada_hasta,omitempty"`
+	// registro por código (docs/REGISTRO_TERMINALES.md)
+	IP           string `json:"ip,omitempty"`
+	Dispositivo  string `json:"dispositivo,omitempty"`
+	Registrada   bool   `json:"registrada"`
+	CodigoActivo bool   `json:"codigo_activo,omitempty"`
 }
 
 type Sesion struct {
@@ -80,8 +85,9 @@ func (s *Sesion) ListaPermisos() []Permiso {
 
 type Servicio struct {
 	db          *sql.DB
-	ModoBOS     bool // usuarios/perfiles/PIN los administra el BOS (docs/USUARIOS_BOS.md)
-	secreto     []byte
+	ModoBOS     bool   // usuarios/perfiles/PIN los administra el BOS (docs/USUARIOS_BOS.md)
+	secreto     []byte // verificador del PIN: el local o, en modo BOS, el de la cadena
+	secretoLoc  []byte // secreto de este POS (códigos de registro): lo comparten el POS en marcha y la línea de comandos
 	Ahora       func() time.Time
 	Inactividad time.Duration // sesión sin uso
 	Maxima      time.Duration // duración absoluta
@@ -176,7 +182,7 @@ func Nuevo(db *sql.DB) (*Servicio, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Servicio{db: db, secreto: sec, Ahora: time.Now, Inactividad: 30 * time.Minute, Maxima: 12 * time.Hour, MaxFallos: 5}, nil
+	return &Servicio{db: db, secreto: sec, secretoLoc: sec, Ahora: time.Now, Inactividad: 30 * time.Minute, Maxima: 12 * time.Hour, MaxFallos: 5}, nil
 }
 
 // ---------- utilidades ----------
@@ -274,7 +280,7 @@ func (s *Servicio) terminalPorClave(clave string) (*Terminal, error) {
 	var t Terminal
 	var act int
 	var bl string
-	err := s.db.QueryRow(`SELECT id,nombre,tipo,activa,fallos,bloqueada_hasta FROM terminales WHERE clave_hash=?`, hashSecreto(clave)).
+	err := s.db.QueryRow(`SELECT id,nombre,tipo,activa,fallos,bloqueada_hasta FROM terminales WHERE clave_hash=? AND registrada=1`, hashSecreto(clave)).
 		Scan(&t.ID, &t.Nombre, &t.Tipo, &act, &t.Fallos, &bl)
 	if err != nil || act == 0 {
 		return nil, ErrTerminalInvalida
@@ -655,16 +661,18 @@ func (s *Servicio) CrearTerminal(actor *Sesion, nombre, tipo string) (*Terminal,
 
 func (s *Servicio) terminalPorId(id string) (*Terminal, error) {
 	var t Terminal
-	var a int
-	var bl string
-	err := s.db.QueryRow(`SELECT id,nombre,tipo,activa,fallos,bloqueada_hasta FROM terminales WHERE id=?`, id).Scan(&t.ID, &t.Nombre, &t.Tipo, &a, &t.Fallos, &bl)
+	var a, r int
+	var bl, ch, cv string
+	err := s.db.QueryRow(`SELECT id,nombre,tipo,activa,fallos,bloqueada_hasta,ip,dispositivo,registrada,codigo_hash,codigo_vence FROM terminales WHERE id=?`, id).
+		Scan(&t.ID, &t.Nombre, &t.Tipo, &a, &t.Fallos, &bl, &t.IP, &t.Dispositivo, &r, &ch, &cv)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNoExiste
 	}
 	if err != nil {
 		return nil, err
 	}
-	t.Activa, t.BloqueadaHasta = a == 1, parse(bl)
+	t.Activa, t.BloqueadaHasta, t.Registrada = a == 1, parse(bl), r == 1
+	t.CodigoActivo = ch != "" && s.Ahora().Before(parse(cv))
 	return &t, nil
 }
 
@@ -672,7 +680,7 @@ func (s *Servicio) Terminales(actor *Sesion) ([]Terminal, error) {
 	if !actor.Tiene(TerminalesVer) {
 		return nil, ErrSinPermiso
 	}
-	rows, err := s.db.Query(`SELECT id,nombre,tipo,activa,fallos,bloqueada_hasta FROM terminales ORDER BY nombre`)
+	rows, err := s.db.Query(`SELECT id,nombre,tipo,activa,fallos,bloqueada_hasta,ip,dispositivo,registrada,codigo_hash,codigo_vence FROM terminales ORDER BY nombre`)
 	if err != nil {
 		return nil, err
 	}
@@ -680,12 +688,13 @@ func (s *Servicio) Terminales(actor *Sesion) ([]Terminal, error) {
 	out := []Terminal{}
 	for rows.Next() {
 		var t Terminal
-		var a int
-		var bl string
-		if err := rows.Scan(&t.ID, &t.Nombre, &t.Tipo, &a, &t.Fallos, &bl); err != nil {
+		var a, r int
+		var bl, ch, cv string
+		if err := rows.Scan(&t.ID, &t.Nombre, &t.Tipo, &a, &t.Fallos, &bl, &t.IP, &t.Dispositivo, &r, &ch, &cv); err != nil {
 			return nil, err
 		}
-		t.Activa, t.BloqueadaHasta = a == 1, parse(bl)
+		t.Activa, t.BloqueadaHasta, t.Registrada = a == 1, parse(bl), r == 1
+		t.CodigoActivo = ch != "" && s.Ahora().Before(parse(cv))
 		out = append(out, t)
 	}
 	return out, rows.Err()
