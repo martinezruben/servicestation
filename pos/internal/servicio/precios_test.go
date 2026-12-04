@@ -451,3 +451,37 @@ func TestNombrarProducto(t *testing.T) {
 		t.Fatalf("solo cambia el nombre: %+v", p)
 	}
 }
+
+type conNombres struct {
+	fcc.Conector
+	n map[int]string
+}
+
+func (c conNombres) Nombres() (map[int]string, error) { return c.n, nil }
+
+func TestNombreDelFusionReemplazaSoloElNombrePorDefecto(t *testing.T) {
+	f := nuevoFalso()
+	f.precios = map[int]float64{3: 295.5, 6: 250, 8: 210}
+	s, _ := servicioFalso(t, f, Config{})
+	for i := 0; i < 50 && precioDe(mustPrecios(s), 3) == nil; i++ {
+		time.Sleep(100 * time.Millisecond)
+	}
+	// el POS ya tiene "Producto 3" (no había nombres): al leerlos del Fusion se completa aunque el precio no cambie
+	g := conNombres{Conector: f, n: map[int]string{3: "Gasolina Excellium", 6: "Gasolina Regular"}}
+	s.leerPreciosFusion(g)
+	if p := precioDe(mustPrecios(s), 3); p == nil || p.Nombre != "Gasolina Excellium" {
+		t.Fatalf("debe tomar el nombre del Fusion: %+v", p)
+	}
+	// un nombre puesto a mano no se pisa
+	if err := s.NombrarProducto(6, "Regular POS"); err != nil {
+		t.Fatal(err)
+	}
+	s.leerPreciosFusion(g)
+	if p := precioDe(mustPrecios(s), 6); p == nil || p.Nombre != "Regular POS" {
+		t.Fatalf("no debe pisar el nombre puesto en el POS: %+v", p)
+	}
+	// producto sin nombre en el Fusion: queda "Producto N"
+	if p := precioDe(mustPrecios(s), 8); p == nil || p.Nombre != "Producto 8" {
+		t.Fatalf("sin nombre del Fusion queda el genérico: %+v", p)
+	}
+}

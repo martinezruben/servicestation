@@ -248,7 +248,7 @@ func fmtTs(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
 
 // leerPreciosFusion trae del Fusion el producto y el precio vigentes y actualiza la lista del POS (panel y app).
 // Se ejecuta al conectar y cada minuto: el Fusion manda; el POS solo conserva el NOMBRE que se le puso al producto
-// (el Fusion no lo da: los productos nuevos entran como "Producto N" hasta que se nombran). Si el Fusion no responde,
+// (el nombre sale del Fusion si el conector lo da; si no, entra como "Producto N" hasta que se nombre). Si el Fusion no responde,
 // la lista queda como estaba y se avisa en el registro.
 func (s *Servicio) leerPreciosFusion(c fcc.Conector) {
 	leidos, err := c.Precios()
@@ -261,15 +261,30 @@ func (s *Servicio) leerPreciosFusion(c fcc.Conector) {
 	for _, p := range prev {
 		actual[p.Producto] = p
 	}
+	// Nombres del Fusion (si el conector los da). Solo reemplazan el nombre por defecto "Producto N":
+	// uno puesto a mano en el POS no se pisa.
+	var nombres map[int]string
+	if nc, ok := c.(interface {
+		Nombres() (map[int]string, error)
+	}); ok {
+		if n, err := nc.Nombres(); err == nil {
+			nombres = n
+		}
+	}
 	cambio := false
 	for prod, precio := range leidos {
 		p, existe := actual[prod]
-		if existe && math.Abs(p.Precio-precio) < 0.0005 {
-			continue
-		}
 		nombre := p.Nombre
+		if nombre == "" || nombre == fmt.Sprintf("Producto %d", prod) {
+			if n := nombres[prod]; n != "" {
+				nombre = n
+			}
+		}
 		if nombre == "" {
 			nombre = fmt.Sprintf("Producto %d", prod)
+		}
+		if existe && math.Abs(p.Precio-precio) < 0.0005 && nombre == p.Nombre {
+			continue
 		}
 		if err := s.alm.FijarPrecio(prod, nombre, precio, "fusion"); err != nil {
 			s.log.Error("precios: no se pudo guardar el precio leído del Fusion", "producto", prod, "err", err)

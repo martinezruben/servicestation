@@ -15,6 +15,7 @@ import (
 
 	"estacion/pos/internal/acceso"
 	"estacion/pos/internal/almacen"
+	"estacion/pos/internal/fdc"
 	"estacion/pos/internal/servicio"
 	"estacion/pos/internal/sincronizacion"
 	"estacion/pos/internal/tg"
@@ -96,13 +97,21 @@ func main() {
 	hostSecretoPIN := flag.String("host-secreto-pin-archivo", "", "archivo con el secreto común de la cadena para verificar los PIN (obligatorio con -host-url; mínimo 16 bytes)")
 	tgDir := flag.String("tg", "", "dirección de la TG Veeder-Root (host:puerto, típicamente :10001; vacío = sin TG)")
 	estacion := flag.String("estacion", "", "id de la estación ante el host")
+	fdcDetalle := flag.Bool("fdc-detalle", false, "registra cada mensaje FDC recibido y cada latido (diagnóstico)")
+	latidoModo := flag.String("fdc-latido", "", "diagnóstico del latido FDC: eco | tiempo | barrido | rapido | peticion | sr | sr2 (combinables con +)")
 	flag.Parse()
-	log := slog.New(slog.NewTextHandler(os.Stdout, nil))
+	fdc.ModoLatido = *latidoModo
+	nivel := slog.LevelInfo
+	if *fdcDetalle {
+		nivel = slog.LevelDebug
+	}
+	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: nivel}))
 	alm, acc, err := abrirAcceso(*db)
 	if err != nil {
 		log.Error("base de datos", "err", err)
 		os.Exit(1)
 	}
+	fdc.Registro = log
 	svc := servicio.Nuevo(servicio.Config{DirFCC: *fcc, App: "POS1", WS: "POS01"}, alm, log)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

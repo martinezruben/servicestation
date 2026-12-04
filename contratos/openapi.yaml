@@ -464,7 +464,7 @@ paths:
         '403': {description: "Sin permiso"}
     patch:
       summary: "Poner el nombre que el POS muestra para un producto (no cambia el precio del Fusion)"
-      description: "El POS lee del Fusion producto y precio al conectar y cada minuto; el Fusion solo da el número, así que el producto entra como «Producto N» hasta nombrarlo aquí."
+      description: "El POS lee del Fusion producto, nombre (ProductName de GetDSPConfiguration) y precio al conectar y cada minuto. El nombre del Fusion solo reemplaza al genérico «Producto N»; el que se pone aquí a mano no se pisa."
       security: [{sesion: []}]
       parameters: [{name: producto, in: path, required: true, schema: {type: integer}}]
       requestBody:
