@@ -29,7 +29,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
+import androidx.compose.material3.Typography
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.ExperimentalTextApi
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
+import com.estacion.terminal.R
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -58,10 +65,26 @@ object Paleta {
     fun tenue(a: Float = .66f) = Texto.copy(alpha = a)
 }
 
+/** Inter (OFL, variable): un archivo, todos los pesos. minSdk 26 admite fuentes variables. */
+@OptIn(ExperimentalTextApi::class)
+val Inter = FontFamily(listOf(100, 200, 300, 400, 500, 600, 700, 800, 900).map { w ->
+    Font(R.font.inter, FontWeight(w), variationSettings = FontVariation.Settings(FontVariation.weight(w)))
+})
+
+private fun tipografia(): Typography {
+    val t = Typography()
+    fun TextStyle.i() = copy(fontFamily = Inter)
+    return t.copy(displayLarge = t.displayLarge.i(), displayMedium = t.displayMedium.i(), displaySmall = t.displaySmall.i(),
+        headlineLarge = t.headlineLarge.i(), headlineMedium = t.headlineMedium.i(), headlineSmall = t.headlineSmall.i(),
+        titleLarge = t.titleLarge.i(), titleMedium = t.titleMedium.i(), titleSmall = t.titleSmall.i(),
+        bodyLarge = t.bodyLarge.i(), bodyMedium = t.bodyMedium.i(), bodySmall = t.bodySmall.i(),
+        labelLarge = t.labelLarge.i(), labelMedium = t.labelMedium.i(), labelSmall = t.labelSmall.i())
+}
+
 @Composable
 fun TemaTerminal(contenido: @Composable () -> Unit) {
     val esquema = darkColorScheme(primary = Paleta.Violeta, background = Paleta.Fondo, surface = Paleta.Fondo, onBackground = Paleta.Texto, onSurface = Paleta.Texto, error = Paleta.Error)
-    MaterialTheme(colorScheme = esquema) { Surface(Modifier.fillMaxSize(), color = Paleta.Fondo) { Fondo(contenido) } }
+    MaterialTheme(colorScheme = esquema, typography = tipografia()) { Surface(Modifier.fillMaxSize(), color = Paleta.Fondo) { Fondo(contenido) } }
 }
 
 /** Fondo con los dos resplandores del diseño (violeta arriba a la izquierda, azul a la derecha). */

@@ -89,9 +89,9 @@ func TestMatrizDePermisos(t *testing.T) {
 
 func TestValidarPIN(t *testing.T) {
 	for pin, want := range map[string]error{
-		"1234": ErrPINDebil, "4321": ErrPINDebil, "0000": ErrPINDebil, "999999": ErrPINDebil,
-		"123": ErrPINFormato, "1234567": ErrPINFormato, "12a4": ErrPINFormato, "": ErrPINFormato,
-		"1357": nil, "4829": nil, "905172": nil,
+		"1234": ErrPINDebil, "4321": ErrPINDebil, "0000": ErrPINDebil, "9999": ErrPINDebil,
+		"123": ErrPINFormato, "12345": ErrPINFormato, "905172": ErrPINFormato, "1234567": ErrPINFormato, "12a4": ErrPINFormato, "": ErrPINFormato,
+		"1357": nil, "4829": nil, "7391": nil,
 	} {
 		if err := validarPIN(pin); !errors.Is(err, want) {
 			t.Errorf("%q: %v, esperaba %v", pin, err, want)

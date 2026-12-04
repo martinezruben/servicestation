@@ -25,7 +25,7 @@ La tabla vive en `pos/internal/acceso/permisos.go`. Un perfil nuevo es una entra
 Los permisos de anular, reimprimir, precios y reportes ya están definidos, pero esas funciones aún no existen en la API.
 
 ## Reglas
-- **PIN de 4 a 6 dígitos**, único entre usuarios activos. Se rechazan repetidos (0000) y secuencias (1234, 4321).
+- **PIN de exactamente 4 dígitos**, único entre usuarios activos de la estación (el PIN identifica al operario; no hay usuario ni lista: se teclea y entra solo al 4.º dígito). Al crear, resetear o cambiar el PIN, si lo usa otro usuario activo se rechaza (409 `PIN_EN_USO`). Se rechazan repetidos (0000) y secuencias (1234, 4321).
 - **Inicio con PIN solo**: el PIN identifica al usuario. Se guarda como HMAC con un secreto de la instalación, nunca en claro.
 - **PIN temporal**: al crear un usuario o reiniciarle el PIN, entra con una sesión que solo puede cambiar el PIN (`PIN_TEMPORAL`).
 - **Terminal registrada**: cada petición lleva `X-Terminal-Key`. La clave se muestra una sola vez y se guarda su hash.

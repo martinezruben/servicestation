@@ -23,7 +23,7 @@ var (
 	ErrSinPermiso       = errors.New("sin permiso para esta operación")
 	ErrCredenciales     = errors.New("PIN incorrecto")
 	ErrTerminalInvalida = errors.New("terminal no registrada o desactivada")
-	ErrPINFormato       = errors.New("el PIN debe tener de 4 a 6 dígitos")
+	ErrPINFormato       = errors.New("el PIN debe tener exactamente 4 dígitos")
 	ErrPINDebil         = errors.New("PIN demasiado simple (dígitos repetidos o en secuencia)")
 	ErrPINEnUso         = errors.New("ese PIN ya lo usa otro usuario")
 	ErrPINIgual         = errors.New("el PIN nuevo debe ser distinto al actual")
@@ -204,7 +204,7 @@ func (s *Servicio) pinIdx(pin string) string {
 	return hex.EncodeToString(m.Sum(nil))
 }
 
-var reDigitos = regexp.MustCompile(`^[0-9]{4,6}$`)
+var reDigitos = regexp.MustCompile(`^[0-9]{4}$`)
 
 func validarPIN(p string) error {
 	if !reDigitos.MatchString(p) {
@@ -748,11 +748,11 @@ func (s *Servicio) PrimerGerente(nombre string) (string, error) {
 	}
 	var pin string
 	for {
-		n, err := rand.Int(rand.Reader, big.NewInt(1000000))
+		n, err := rand.Int(rand.Reader, big.NewInt(10000))
 		if err != nil {
 			return "", err
 		}
-		pin = fmt.Sprintf("%06d", n.Int64())
+		pin = fmt.Sprintf("%04d", n.Int64())
 		if validarPIN(pin) == nil {
 			break
 		}

@@ -8,6 +8,7 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html { color-scheme: dark; }
+@font-face { font-family: Inter; src: url(fuentes/inter.woff2) format("woff2"); font-weight: 100 900; font-display: swap; }
 body { margin: 0; min-height: 100vh; background: radial-gradient(900px 560px at 6% -10%,rgba(124,92,255,.38),transparent 60%),radial-gradient(800px 560px at 100% 20%,rgba(37,99,235,.30),transparent 60%),radial-gradient(700px 420px at 45% 115%,rgba(13,148,136,.22),transparent 60%),var(--fondo); color: var(--texto); font: 15px/1.45 Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 button, input, select { font: inherit; color: inherit; }
 .contenedor { max-width: 1200px; margin: 0 auto; padding: 0 16px 32px; }

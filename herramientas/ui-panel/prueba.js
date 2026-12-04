@@ -28,7 +28,7 @@ async function api(metodo, ruta, token, cuerpo) {
   // 1. login: clave de la terminal → PIN temporal → cambio obligatorio
   await p.goto(URL + '/panel/');
   await p.fill('input[type=password]', CLAVE); await p.click('text=Continuar');
-  await p.fill('input[type=password]', PIN_TEMP); await p.click('button:has-text("Entrar")');
+  await p.fill('input[type=password]', PIN_TEMP); // entra solo al 4.º dígito, sin botón
   paso('login con PIN temporal');
   await p.waitForSelector('h1:has-text("Cambia tu PIN")');
   const campos = p.locator('input[type=password]');
