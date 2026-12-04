@@ -242,7 +242,11 @@ func (c *Cliente) leer() {
 	for {
 		h := make([]byte, 6)
 		if _, err := io.ReadFull(c.conn, h); err != nil {
-			Registro.Warn("fdc: el Fusion cerró la sesión", "err", err, "ultimo_mensaje", recortar(ultimo))
+			select {
+			case <-c.cerrado: // cierre propio: no es un aviso
+			default:
+				Registro.Warn("fdc: el Fusion cerró la sesión", "err", err, "ultimo_mensaje", recortar(ultimo))
+			}
 			return
 		}
 		n := binary.BigEndian.Uint32(h[0:4])
@@ -548,6 +552,7 @@ type xmlDSP struct {
 		ID string `xml:"DeviceID,attr"`
 		P  []struct {
 			ProductNo string `xml:"ProductNo,attr"`
+			Nombre    string `xml:"ProductName,attr"`
 			Precios   []struct {
 				Modo string `xml:"ModeNo,attr"`
 				V    string `xml:",chardata"`
@@ -556,13 +561,7 @@ type xmlDSP struct {
 	} `xml:"FDCdata>DeviceClass"`
 }
 
-// ErrPreciosDistintos: el mismo producto tiene precios diferentes entre surtidores; no se puede dar un precio único.
-var ErrPreciosDistintos = errors.New("el Fusion tiene precios distintos para el mismo producto")
-
-// Precios lee el precio vigente por producto con GetDSPConfiguration (VERIFICADO en el Fusion real, 3 dic 2026:
-// GetFuelPrices no existe y responde FormatError). El precio vive en cada DSP (surtidor) y por modo de precio;
-// se usa el modo 1 (el único del laboratorio). Si un producto difiere entre surtidores devuelve ErrPreciosDistintos.
-func (c *Cliente) Precios() (map[int]float64, error) {
+func (c *Cliente) leerDSP() (*xmlDSP, error) {
 	r, err := c.Peticion("GetDSPConfiguration", ``, 5*time.Second)
 	if err != nil {
 		return nil, err
@@ -572,6 +571,38 @@ func (c *Cliente) Precios() (map[int]float64, error) {
 	}
 	var t xmlDSP
 	if err := xml.Unmarshal([]byte(strings.TrimPrefix(r.XML, `<?xml version="1.0" encoding="UTF-8" ?>`)), &t); err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+// Nombres devuelve el nombre de cada producto como lo da el Fusion (atributo ProductName de
+// GetDSPConfiguration). Los productos sin nombre no aparecen.
+func (c *Cliente) Nombres() (map[int]string, error) {
+	t, err := c.leerDSP()
+	if err != nil {
+		return nil, err
+	}
+	out := map[int]string{}
+	for _, d := range t.DSP {
+		for _, p := range d.P {
+			if n := strings.TrimSpace(p.Nombre); n != "" {
+				out[atoiS(p.ProductNo)] = n
+			}
+		}
+	}
+	return out, nil
+}
+
+// ErrPreciosDistintos: el mismo producto tiene precios diferentes entre surtidores; no se puede dar un precio único.
+var ErrPreciosDistintos = errors.New("el Fusion tiene precios distintos para el mismo producto")
+
+// Precios lee el precio vigente por producto con GetDSPConfiguration (VERIFICADO en el Fusion real, 3 dic 2026:
+// GetFuelPrices no existe y responde FormatError). El precio vive en cada DSP (surtidor) y por modo de precio;
+// se usa el modo 1 (el único del laboratorio). Si un producto difiere entre surtidores devuelve ErrPreciosDistintos.
+func (c *Cliente) Precios() (map[int]float64, error) {
+	t, err := c.leerDSP()
+	if err != nil {
 		return nil, err
 	}
 	out := map[int]float64{}
